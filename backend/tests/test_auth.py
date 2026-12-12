@@ -39,12 +39,15 @@ def test_login_rejects_wrong_password(client):
     assert response.status_code == 401
 
 
-def test_demo_login_gives_seeded_user(client):
+def test_demo_login_gives_visitor_own_workspace(client):
     response = client.post("/api/auth/demo")
     assert response.status_code == 200
     body = response.json()
-    assert body["email"] == "demo@zoomclone.app"
+    # Each visitor gets an isolated demo account, never the shared one.
+    assert body["email"].startswith("demo+")
     assert body["is_demo"] is True
+    titles = [m["title"] for m in client.get("/api/meetings/upcoming").json()]
+    assert "Product sync" in titles
 
 
 def test_me_requires_authentication(client):

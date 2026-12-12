@@ -102,13 +102,12 @@ def test_guest_cannot_join_before_host_starts(demo_client):
         json={"title": "Upcoming review", "start_time": start.isoformat()},
     ).json()
     code = scheduled["meeting_code"]
-    joined = demo_client.post(
+    joined = TestClient(app).post(
         f"/api/meetings/{code}/invite-join",
         json={"display_name": "Early Guest", "passcode": scheduled["passcode"]},
     )
     assert joined.status_code == 403
     assert "wait for the host" in joined.json()["detail"].lower()
-    demo_client.post("/api/auth/demo")
     assert code in [item["meeting_code"] for item in demo_client.get("/api/meetings/upcoming").json()]
 
 
@@ -231,8 +230,10 @@ def test_guest_joins_with_passcode_numeric_passcode_or_link_token(demo_client):
         guest = TestClient(app)
         joined = guest.post(path, json={"display_name": "Guest", **body})
         assert joined.status_code == 200
-        # Admitted participants see the passcode in Meeting information.
-        assert joined.json()["passcode"] == meeting["passcode"]
+        # Participants never receive the passcode or invite token;
+        # only the host does, so removal cannot be bypassed with them.
+        assert joined.json()["passcode"] == ""
+        assert joined.json()["invite_pwd"] == ""
         token = joined.json()["access_token"]
         # Re-confirming the join from the room page needs no passcode again.
         again = guest.post(

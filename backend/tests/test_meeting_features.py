@@ -25,13 +25,11 @@ def test_bearer_token_session_without_cookie(client):
     assert me.json()["access_token"] is None  # never echoed outside sign-in
 
 
-def test_websocket_accepts_token_query(room):
+def test_websocket_accepts_ticket_query(room):
     host, _guest, code = room
-    token = host.post(
-        "/api/auth/login", json={"email": "host@example.com", "password": "Password@123"}
-    ).json()["access_token"]
+    ticket = host.post("/api/auth/ws-ticket").json()["ticket"]
     cookieless = TestClient(app)
-    with cookieless.websocket_connect(f"/api/ws/meetings/{code}?display_name=Host&token={token}") as ws:
+    with cookieless.websocket_connect(f"/api/ws/meetings/{code}?display_name=Host&ticket={ticket}") as ws:
         welcome = ws.receive_json()
         assert welcome["type"] == "welcome"
         assert welcome["role"] == "host"

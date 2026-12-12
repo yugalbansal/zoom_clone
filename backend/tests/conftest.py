@@ -5,7 +5,8 @@ import tempfile
 # never touch a developer's real zoom_clone.db.
 _tmp_dir = tempfile.mkdtemp(prefix="zoom-clone-tests-")
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_dir}/test.db"
-os.environ["JWT_SECRET"] = "test-secret"
+os.environ["JWT_SECRET"] = "test-secret-with-at-least-32-characters"
+os.environ["APP_ENV"] = "development"
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,11 +20,18 @@ from app.main import app
 def reset_rate_limits():
     # The limiter is intentionally process local; isolate independent test
     # cases so one test's login attempts do not exhaust another's bucket.
-    from app.core import ratelimit
+    from app.core import ratelimit, security
+    from app.services import signaling
 
     ratelimit._hits.clear()
+    security._revoked_tokens.clear()
+    signaling.registry._rooms.clear()
+    signaling.registry._removed.clear()
     yield
     ratelimit._hits.clear()
+    security._revoked_tokens.clear()
+    signaling.registry._rooms.clear()
+    signaling.registry._removed.clear()
 
 
 @pytest.fixture()
