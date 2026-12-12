@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     # COOKIE_SECURE=true, otherwise the browser drops the cookie.
     cookie_samesite: str = "lax"
     cookie_secure: bool = False
+    # How many proxies in front of this process append to
+    # X-Forwarded-For (Railway's edge: 1). Zero means the header is
+    # ignored entirely, so clients cannot spoof their rate-limit key.
+    trusted_proxy_count: int = 0
     # TURN relay for WebRTC. Without one, video and audio only connect when
     # both browsers can reach each other directly; phones on mobile data and
     # many campus or office networks cannot. Configure ONE provider:
@@ -39,6 +43,16 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [origin.strip() for origin in self.frontend_origins.split(",") if origin.strip()]
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        """Secure cookies in production, and whenever SameSite=None
+        (browsers reject SameSite=None without Secure anyway)."""
+        return (
+            self.cookie_secure
+            or self.app_env == "production"
+            or self.cookie_samesite.lower() == "none"
+        )
 
 
 @lru_cache
