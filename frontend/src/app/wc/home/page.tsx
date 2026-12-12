@@ -5,11 +5,10 @@ import Image from "next/image";
 import Link from "@/components/LocalLink";
 import { useRouter } from "next/navigation";
 import { Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CirclePlus, Clock3, Contact, Ellipsis, Home, MessageSquare, Search, Settings, VideoOff } from "lucide-react";
-import ScheduleMeetingModal from "@/components/ScheduleMeetingModal";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
-type ModalKind = "schedule" | "settings" | null;
+type ModalKind = "settings" | null;
 const rail = [
   { label: "Home", href: "/wc/home", Icon: Home },
   { label: "Chat", href: "/chat", Icon: MessageSquare },
@@ -37,11 +36,13 @@ export default function DashboardPage() {
 
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
-    if (query.has("schedule") || query.has("settings")) {
-      setModal(query.has("schedule") ? "schedule" : "settings");
+    if (query.has("schedule")) {
+      router.replace("/meeting/schedule");
+    } else if (query.has("settings")) {
+      setModal("settings");
       window.history.replaceState(window.history.state, "", "/wc/home");
     }
-  }, []);
+  }, [router]);
 
   const startMeeting = useCallback(async (mode: "video-off" | "video-on" | "screen-share" = "video-on") => {
     if (!user || starting) return;
@@ -50,7 +51,7 @@ export default function DashboardPage() {
     try {
       const meeting = await api.createInstantMeeting();
       sessionStorage.setItem(`meeting-entry:${meeting.meeting_code}`, JSON.stringify({ name: user.name, videoOff: mode !== "video-on", shareOnly: mode === "screen-share" }));
-      router.push(`/meeting/${meeting.meeting_code}`);
+      router.push(`/s/${meeting.meeting_code}#success`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not start the meeting.");
       setStarting(false);
@@ -102,7 +103,7 @@ export default function DashboardPage() {
               <div className="mt-7 flex items-start justify-center gap-10 sm:gap-14">
                 <div className="relative flex min-w-[90px] flex-col items-center gap-2 text-sm text-zoom-work-muted"><button type="button" onClick={() => void startMeeting()} disabled={!user || starting} aria-label="Start new meeting" className="group grid size-14 place-items-center rounded-[20px] bg-zoom-work-orange text-white hover:brightness-95 disabled:opacity-60"><VideoOff size={25}/></button><div className="flex items-center"><button type="button" onClick={() => void startMeeting()} disabled={!user || starting}>{starting ? "Starting…" : "New meeting"}</button><button type="button" aria-label="New meeting options" aria-expanded={newMeetingMenu} onClick={() => setNewMeetingMenu(value => !value)} className="ml-1 rounded hover:text-zoom-link-blue"><ChevronDown size={12}/></button></div>{newMeetingMenu && <div className="absolute left-1/2 top-[88px] z-30 w-[190px] -translate-x-1/2 rounded-lg border border-slate-200 bg-white p-1 text-sm text-slate-800 shadow-xl">{[["With Video Off","video-off"],["With Video On","video-on"],["Screen Share Only","screen-share"]].map(([label, mode])=><button key={mode} onClick={()=>{setNewMeetingMenu(false);void startMeeting(mode as "video-off"|"video-on"|"screen-share");}} className="w-full rounded-md px-3 py-2 text-left hover:bg-slate-50">{label}</button>)}</div>}</div>
                 <button type="button" onClick={() => router.push("/join")} className="group flex min-w-[74px] flex-col items-center gap-2 text-sm text-zoom-work-muted"><span className="grid size-14 place-items-center rounded-[20px] bg-zoom-link-blue text-white group-hover:brightness-95"><CirclePlus size={26}/></span><span>Join</span></button>
-                <button type="button" onClick={() => setModal("schedule")} disabled={!user} className="group flex min-w-[74px] flex-col items-center gap-2 text-sm text-zoom-work-muted disabled:opacity-60"><span className="grid size-14 place-items-center rounded-[20px] bg-zoom-link-blue text-white group-hover:brightness-95"><CalendarDays size={25}/></span><span>Schedule</span></button>
+                <button type="button" onClick={() => router.push("/meeting/schedule")} disabled={!user} className="group flex min-w-[74px] flex-col items-center gap-2 text-sm text-zoom-work-muted disabled:opacity-60"><span className="grid size-14 place-items-center rounded-[20px] bg-zoom-link-blue text-white group-hover:brightness-95"><CalendarDays size={25}/></span><span>Schedule</span></button>
               </div>
 
               <div className="mt-6 grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
@@ -118,7 +119,6 @@ export default function DashboardPage() {
           </div>
         </main>
       </div>
-      {modal === "schedule" && user && <ScheduleMeetingModal onClose={() => setModal(null)} onScheduled={() => setModal(null)} />}
       {modal === "settings" && <SettingsModal onClose={() => setModal(null)} />}
     </div>
   );

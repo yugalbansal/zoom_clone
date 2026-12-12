@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "@/components/LocalLink";
 import { ArrowUpRight, Pause, Play, Star } from "lucide-react";
@@ -28,10 +28,10 @@ const stories = [
   ["Capital One", "capital-one-bg.jpg", "logo-3.svg", "capital-one", "Supporting collaboration across a distributed workforce."],
 ];
 const news = [
-  ["Meet My Notes", "Capture notes from conversations across platforms.", notes],
-  ["Zoom wins an Engineering Emmy", "Recognition for innovation in broadcast contribution.", ""],
-  ["Eric Yuan on accessible AI", "Zoom’s approach to making AI tools available for businesses.", ""],
-  ["Zoom recognized for UCaaS", "Explore the 2026 Gartner Magic Quadrant report.", ""],
+  ["Meet My Notes", "Capture notes from conversations across platforms.", "whats-new-my-notes.webp", "my-notes-announcement-card.webp"],
+  ["Zoom wins an Engineering Emmy", "Recognition for innovation in broadcast contribution.", "Award-image.svg", "award-img-mobile.svg"],
+  ["Eric Yuan on accessible AI", "Zoom’s approach to making AI tools available for businesses.", "zoom-ai-tools.webp", "eric-mobile-img.webp"],
+  ["Zoom recognized for UCaaS", "Explore the 2026 Gartner Magic Quadrant report.", "gartner-news-sec.webp", "gartner-news-sec.webp"],
 ];
 
 const blueButton = "inline-flex min-h-[44px] items-center justify-center rounded-xl bg-zoom-blue px-5 text-sm font-semibold text-white hover:bg-blue-700";
@@ -39,6 +39,31 @@ const heading = "zoom-editorial text-4xl leading-tight sm:text-[48px]";
 
 export default function HomeSections() {
   const video = useRef<HTMLVideoElement>(null);
+  const manuallyPaused = useRef(false);
+  useEffect(() => {
+    const clip = video.current;
+    if (!clip) return;
+    let visible = false;
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => {
+      if (visible && !document.hidden && !manuallyPaused.current && !motion.matches) {
+        void clip.play().catch(() => {});
+      } else clip.pause();
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.intersectionRatio >= 0.25;
+      sync();
+    }, { threshold: [0, 0.25] });
+    observer.observe(clip);
+    document.addEventListener("visibilitychange", sync);
+    motion.addEventListener("change", sync);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      motion.removeEventListener("change", sync);
+      clip.pause();
+    };
+  }, []);
   const [playing, setPlaying] = useState(false);
   const [activeSolution, setActiveSolution] = useState(0);
   const [activeStory, setActiveStory] = useState(0);
@@ -53,7 +78,7 @@ export default function HomeSections() {
         </div>
         <div className="relative aspect-video overflow-hidden rounded-[24px] bg-zoom-light">
           <video ref={video} src={reference + "my-notes.mp4"} poster={reference + "MyNotes-mobileimg.webp"} muted playsInline loop preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} className="size-full object-cover" />
-          <button type="button" aria-label={playing ? "Pause My Notes video" : "Play My Notes video"} onClick={() => { if (video.current?.paused) void video.current.play(); else video.current?.pause(); }} className="zoom-video-control absolute bottom-4 right-4 rounded-full p-3 text-white">{playing ? <Pause size={20} /> : <Play size={20} />}</button>
+          <button type="button" aria-label={playing ? "Pause My Notes video" : "Play My Notes video"} onClick={() => { const clip = video.current; if (!clip) return; manuallyPaused.current = !clip.paused; if (clip.paused) void clip.play().catch(() => {}); else clip.pause(); }} className="zoom-video-control absolute bottom-4 right-4 rounded-full p-3 text-white">{playing ? <Pause size={20} /> : <Play size={20} />}</button>
         </div>
       </section>
       <section aria-label="Industry reports" className="mx-auto grid max-w-[1200px] gap-7 px-5 py-12 sm:px-10 md:grid-cols-3 lg:gap-10">
@@ -89,9 +114,9 @@ export default function HomeSections() {
         <div className="mt-12 grid gap-3 lg:flex lg:min-h-[480px]">
           {stories.map(([name, image, logo, slug, summary], index) => {
             const selected = activeStory === index;
-            return <article key={slug} className={`zoom-story relative isolate overflow-hidden rounded-[20px] ${selected ? "min-h-[370px] flex-1 lg:min-h-[480px]" : "min-h-[64px] lg:w-24 xl:w-28"}`}>
-              <Image src={reference + image} alt="" fill sizes={selected ? "(max-width: 1023px) 95vw, 75vw" : "120px"} className="absolute -z-20 object-cover" />
-              <div className="zoom-story-shade absolute inset-0 -z-10" />
+            return <article key={slug} onPointerEnter={event => { if (event.pointerType === "mouse") setActiveStory(index); }} className={`zoom-story relative isolate overflow-hidden rounded-[20px] ${selected ? "min-h-[370px] flex-1 lg:min-h-[480px]" : "min-h-[64px] lg:w-24 xl:w-28"}`}>
+              <Image src={reference + image} alt="" fill sizes="(max-width: 1023px) 95vw, 75vw" className={`absolute -z-20 object-cover transition-[filter] duration-300 ${selected ? "blur-none" : "blur-[3px]"}`} />
+              <div className={`absolute inset-0 -z-10 ${selected ? "bg-gradient-to-b from-black/40 via-transparent to-black/70" : "zoom-story-shade"}`} />
               {selected ? <div className="flex h-full min-h-[370px] flex-col p-7 text-white sm:p-10 lg:min-h-[480px]">
                 <Image src={reference + logo} width={100} height={36} alt="" className="mb-4 h-8 w-fit object-contain" />
                 <h3 className="zoom-editorial max-w-xl text-3xl sm:text-[36px]">{name}</h3>
@@ -102,11 +127,20 @@ export default function HomeSections() {
           })}
         </div>
       </section>
-      <section className="mx-auto max-w-[1200px] px-5 pb-20 pt-8 sm:px-10">
+      <section id="news" className="mx-auto max-w-[1200px] px-5 pb-20 pt-8 sm:px-10">
         <p className="mb-3 text-center text-sm font-medium text-zoom-blue">What’s new</p>
         <h2 className={`text-center ${heading}`}>News and updates</h2>
         <div className="mt-14 grid gap-5 md:auto-rows-[178px] md:grid-cols-[1fr_1fr_1.16fr]">
-          {news.map(([title, summary, href], index) => <Link key={title} href={href} className={`zoom-news-card flex min-h-40 flex-col rounded-[20px] p-6 text-white sm:p-7 ${index < 2 ? "md:row-span-2" : ""}`}><h3 className="zoom-editorial text-xl leading-tight">{title}</h3><p className="mt-2 text-sm leading-snug">{summary}</p><span className="mt-auto grid size-9 place-items-center self-end rounded-full bg-white text-zoom-dark"><ArrowUpRight size={17} aria-hidden /></span></Link>)}
+          {news.map(([title, summary, desktop, mobile], index) => <article key={title} className={`zoom-news-card relative flex min-h-40 overflow-hidden rounded-[20px] text-white ${index < 2 ? "flex-col md:row-span-2" : "items-center"}`}>
+            <div className="z-10 p-5 sm:p-6"><h3 className="zoom-editorial text-xl leading-tight">{title}</h3><p className="mt-2 text-sm leading-snug">{summary}</p></div>
+            <picture className={index < 2 ? "mt-auto block w-full" : "block w-1/3 shrink-0"}>
+              <source media="(max-width: 767px)" srcSet={reference + mobile} />
+              {/* The compact cards use separate mobile artwork. */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={reference + desktop} alt="" loading="lazy" className="block max-h-56 w-full object-contain object-bottom" />
+            </picture>
+            <span aria-hidden className="absolute bottom-4 right-4 grid size-9 place-items-center rounded-full bg-white text-zoom-dark"><ArrowUpRight size={17} /></span>
+          </article>)}
         </div>
       </section>
       <section className="px-5 pb-28 pt-8 text-center sm:pb-32">

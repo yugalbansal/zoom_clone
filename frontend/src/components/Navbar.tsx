@@ -102,7 +102,7 @@ export default function Navbar({ onSettings, onSchedule, onHost, compact = false
         </nav>}
         <div ref={menus} className="zoom-portal-navigation ml-auto flex items-center gap-3 text-sm font-semibold sm:gap-6 sm:text-base">
           {compact && <Link href="" className="hidden sm:block">Support</Link>}
-          {onSchedule ? <button type="button" onClick={() => { setOpen(null); onSchedule(); }} className="hidden sm:block">Schedule</button> : <Link href="/dashboard?schedule=1" className="hidden sm:block">Schedule</Link>}
+          {onSchedule ? <button type="button" onClick={() => { setOpen(null); onSchedule(); }} className="hidden sm:block">Schedule</button> : <Link href="/meeting/schedule" className="hidden sm:block">Schedule</Link>}
           <Link href="/join" className="hidden min-[360px]:block" onClick={() => setOpen(null)}>Join</Link>
           <div className="relative">
             <button type="button" aria-expanded={open === "host"} aria-controls="portal-host-menu" onClick={event => toggle("host", event.currentTarget)} className="flex items-center gap-1 hover:text-zoom-blue">

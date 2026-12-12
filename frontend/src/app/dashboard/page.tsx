@@ -10,12 +10,11 @@ import Sidebar from "@/components/Sidebar";
 import MeetingCard from "@/components/MeetingCard";
 import LandingFooter from "@/components/landing/LandingFooter";
 import Modal from "@/components/Modal";
-import ScheduleMeetingModal from "@/components/ScheduleMeetingModal";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import type { Meeting } from "@/lib/types";
 
-type ModalKind = "schedule" | "settings" | null;
+type ModalKind = "settings" | null;
 
 export default function DashboardPage() {
   const { user, loading, sessionError, refreshSession } = useAuth();
@@ -47,11 +46,13 @@ export default function DashboardPage() {
 
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
-    if (query.has("schedule") || query.has("settings")) {
-      setModal(query.has("schedule") ? "schedule" : "settings");
+    if (query.has("schedule")) {
+      router.replace("/meeting/schedule");
+    } else if (query.has("settings")) {
+      setModal("settings");
       window.history.replaceState(window.history.state, "", "/dashboard");
     }
-  }, []);
+  }, [router]);
 
   const startInstantMeeting = useCallback(async (mode: HostMode = "video-on") => {
     if (!user || starting) return;
@@ -60,7 +61,7 @@ export default function DashboardPage() {
     try {
       const meeting = await api.createInstantMeeting();
       sessionStorage.setItem(`meeting-entry:${meeting.meeting_code}`, JSON.stringify({ name: user.name, videoOff: mode !== "video-on", shareOnly: mode === "screen-share" }));
-      router.push(`/meeting/${meeting.meeting_code}`);
+      router.push(`/s/${meeting.meeting_code}#success`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not start the meeting.");
       setStarting(false);
@@ -78,13 +79,13 @@ export default function DashboardPage() {
   const actions = [
     { label: starting ? "Starting…" : "Host", icon: Video, action: () => startInstantMeeting() },
     { label: "Join", icon: CirclePlus, action: () => router.push("/join") },
-    { label: "Schedule", icon: CalendarDays, action: () => setModal("schedule") },
+    { label: "Schedule", icon: CalendarDays, action: () => router.push("/meeting/schedule") },
   ];
   const initials = user?.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
 
   return (
     <div className="min-h-screen bg-white text-zoom-dark">
-      <Navbar onSettings={() => setModal("settings")} onSchedule={() => { if (user) setModal("schedule"); else void refreshSession(); }} onHost={startInstantMeeting} />
+      <Navbar onSettings={() => setModal("settings")} onSchedule={() => { if (user) router.push("/meeting/schedule"); else void refreshSession(); }} onHost={startInstantMeeting} />
       <div className="lg:grid lg:grid-cols-[clamp(215px,22vw,300px)_minmax(0,1fr)]">
         <Sidebar />
         <main id="overview" className="mx-auto w-full max-w-[1440px] scroll-mt-28 px-4 pb-14 pt-7 sm:px-8 sm:pt-10">
@@ -129,8 +130,8 @@ export default function DashboardPage() {
                 <div className="border-b border-zoom-border py-4 text-center text-sm"><h2 className="font-semibold">Personal Meeting ID</h2><p className="mt-0.5 text-zoom-grey">Not assigned</p></div>
                 <h2 className="my-4 text-sm font-semibold">Booking links</h2>
                 <div className="grid grid-cols-3 gap-2">
-                  {[{ icon: CalendarCheck, label: "View links" }, { icon: CalendarPlus, label: "Create page" }, { icon: CalendarDays, label: "Meeting poll" }].map(({ icon: BookingIcon, label }) => (
-                    <Link key={label} href="" className="grid min-h-[60px] justify-items-center gap-1 rounded-xl border border-zoom-border px-1 py-3 text-center text-xs text-zoom-grey hover:bg-blue-50"><BookingIcon size={16} className="text-zoom-blue" aria-hidden />{label}</Link>
+                  {[{ icon: CalendarCheck, label: "View links", href: "/scheduler" }, { icon: CalendarPlus, label: "Create page", href: "/scheduler?create=1" }, { icon: CalendarDays, label: "Meeting poll", href: "/scheduler/poll" }].map(({ icon: BookingIcon, label, href }) => (
+                    <Link key={label} href={href} className="grid min-h-[60px] justify-items-center gap-1 rounded-xl border border-zoom-border px-1 py-3 text-center text-xs text-zoom-grey hover:bg-blue-50"><BookingIcon size={16} className="text-zoom-blue" aria-hidden />{label}</Link>
                   ))}
                 </div>
               </section>
@@ -144,7 +145,6 @@ export default function DashboardPage() {
         </main>
       </div>
       <LandingFooter portal />
-      {modal === "schedule" && user && <ScheduleMeetingModal onClose={() => setModal(null)} onScheduled={loadMeetings} />}
       {modal === "settings" && <Modal title="Settings" onClose={() => setModal(null)}><p className="text-sm text-slate-600">Microphone and camera controls are available in the meeting room.</p></Modal>}
     </div>
   );

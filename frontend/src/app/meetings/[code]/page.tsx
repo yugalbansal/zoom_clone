@@ -1,0 +1,39 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { CheckCircle2, ChevronRight, Copy } from "lucide-react";
+import Link from "@/components/LocalLink";
+import Navbar from "@/components/Navbar";
+import Sidebar from "@/components/Sidebar";
+import CopyInviteButton from "@/components/CopyInviteButton";
+import { api, ApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+import type { Meeting } from "@/lib/types";
+
+export default function MeetingDetails({ params }: { params: { code: string } }) {
+  const { user, loading } = useAuth();
+  const router = useRouter();
+  const [meeting, setMeeting] = useState<Meeting | null>(null);
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState<"details" | "attachments">("details");
+  const [banner, setBanner] = useState(true);
+  useEffect(() => {
+    if (loading || !user) return;
+    api.getMeeting(params.code).then(setMeeting).catch(err => setError(err instanceof ApiError ? err.message : "Could not load meeting."));
+  }, [loading, user, params.code]);
+  const date = meeting ? new Date(meeting.start_time.endsWith("Z") ? meeting.start_time : `${meeting.start_time}Z`) : null;
+  const invite = typeof window === "undefined" ? "" : `${window.location.origin}/join?code=${params.code}`;
+  const row = "grid gap-2 py-4 text-sm sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-5";
+  return <div className="min-h-screen bg-white text-zoom-dark"><Navbar />
+    {banner && <div className="flex items-center gap-3 border-y border-zoom-schedule-banner-border bg-zoom-schedule-banner px-5 py-3 text-sm"><CheckCircle2 size={20} className="shrink-0 text-green-600" /><p className="flex-1"><strong>Make the most out of your meetings with My Notes!</strong> Automate note-taking, summarize action items, and more with My Notes, included with Workplace Pro!</p><button aria-label="Dismiss" onClick={() => setBanner(false)}>×</button></div>}
+    <div className="lg:grid lg:grid-cols-[clamp(215px,22vw,300px)_minmax(0,1fr)]"><Sidebar activeItem="Meetings" /><main className="min-w-0 px-5 py-8 sm:px-8">
+      <div className="flex flex-wrap items-center gap-1 text-sm"><Link href="/dashboard#upcoming" className="text-zoom-blue">My Meetings</Link><ChevronRight size={14} /><span>Manage &quot;{meeting?.title ?? "Meeting"}&quot;</span></div>
+      {error && <p role="alert" className="mt-6 text-red-700">{error}</p>}
+      {!user && !loading && <p className="mt-6">Sign in to view meeting details.</p>}
+      {meeting && <><div className="mt-6 flex gap-4 text-sm"><button onClick={() => setTab("details")} className={`rounded-full px-5 py-2 ${tab === "details" ? "bg-blue-50 text-zoom-blue" : "bg-zoom-work-field"}`}>Details</button><button onClick={() => setTab("attachments")} className={`rounded-full px-5 py-2 ${tab === "attachments" ? "bg-blue-50 text-zoom-blue" : "bg-zoom-work-field"}`}>Attachments</button></div>
+        {tab === "details" ? <div className="mt-2 max-w-5xl"><div className={row}><span>Topic</span><strong className="font-normal break-words">{meeting.title}</strong></div>{meeting.description && <div className={row}><span>Description</span><span className="whitespace-pre-wrap">{meeting.description}</span></div>}<div className={row}><span>Time</span><span>{date?.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} · {meeting.duration_minutes} min</span></div><div className={row}><span>Meeting ID</span><span>{meeting.formatted_code}</span></div><div className={row}><span>Invite Link</span><div className="flex min-w-0 items-center gap-2"><span className="break-all text-zoom-blue">{invite}</span><button aria-label="Copy invite link" onClick={() => void navigator.clipboard.writeText(invite)}><Copy size={15}/></button></div></div><div className="mt-4 border-t border-zoom-border pt-4"><div className={row}><span>Host</span><span>{meeting.host_name}</span></div><div className={row}><span>Status</span><span className="capitalize">{meeting.status}</span></div></div></div> : <p className="py-10 text-sm text-zoom-grey">No attachments</p>}
+        <div className="mt-8 flex flex-wrap items-center gap-3 border-t border-zoom-border pt-6">{meeting.status !== "ended" && <button onClick={() => { if (meeting.is_host && user) { sessionStorage.setItem(`meeting-entry:${meeting.meeting_code}`, JSON.stringify({ name: user.name })); router.push(`/s/${meeting.meeting_code}#success`); } else router.push(`/join?code=${meeting.meeting_code}`); }} className="rounded-xl bg-zoom-schedule-action px-5 py-2 text-sm text-white">{meeting.is_host ? "Start" : "Join"}</button>}<CopyInviteButton meetingCode={meeting.meeting_code} /></div>
+      </>}
+    </main></div></div>;
+}

@@ -20,7 +20,7 @@ export default function LandingPage() {
         <section className="zoom-home-hero">
           {banner && (
             <div className="relative mx-3 flex min-h-[50px] items-center justify-center gap-2 rounded-xl bg-white/10 px-3 pr-10 text-white sm:mx-5 sm:gap-5 sm:px-12">
-              <span className="hidden text-[17px] md:inline">Private, personalized AI note taking you control</span>
+              <span className="hidden text-[17px] md:inline">AI note taking that&apos;s secure, personalized, and under your control</span>
               <span className="text-sm md:hidden">Meet your AI note taker</span>
               <Link href="#my-notes" className="shrink-0 rounded-xl bg-gradient-to-r from-[#0b5cff] to-[#ed2d82] px-3 py-1 text-sm font-semibold sm:px-4 sm:text-base">Explore<span className="hidden sm:inline"> My Notes</span></Link>
               <button type="button" aria-label="Dismiss announcement" onClick={() => setBanner(false)} className="absolute right-2 rounded-md p-2 hover:bg-white/10 sm:right-5"><X size={16} aria-hidden /></button>
@@ -30,7 +30,7 @@ export default function LandingPage() {
             <h1 className="zoom-editorial text-[34px] leading-[1.1] sm:text-[54px] sm:leading-[1.12]">
               Find out what&apos;s possible<br className="hidden sm:block" />{" "}when work connects
             </h1>
-            <p className="mx-auto mt-7 max-w-[740px] text-base leading-relaxed sm:mt-7 sm:text-[18px]">Move from conversation to action with an AI-first platform for your work.</p>
+            <p className="mx-auto mt-7 max-w-[740px] text-base leading-relaxed sm:mt-7 sm:text-[18px]">Bridge the gap between talking and doing with the AI-first work platform built for you.</p>
             <div className="mt-7 flex flex-wrap justify-center gap-3">
               <Link href="#products" className={primary}>Explore products</Link>
               <Link href="" className={secondary}>Find your plan</Link>

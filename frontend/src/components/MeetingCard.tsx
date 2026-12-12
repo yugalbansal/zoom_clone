@@ -13,6 +13,14 @@ interface MeetingCardProps {
 }
 
 export default function MeetingCard({ meeting, showStart, compact = false }: MeetingCardProps) {
+  if (compact) {
+    const start = new Date(meeting.start_time.endsWith("Z") ? meeting.start_time : `${meeting.start_time}Z`);
+    const end = new Date(start.getTime() + meeting.duration_minutes * 60000);
+    const time = (date: Date) => date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const today = new Date();
+    const day = start.toDateString() === today.toDateString() ? "Today" : start.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+    return <div className="pt-2"><p className="mb-4 rounded-lg bg-zoom-work-bg px-2 py-2 text-lg font-medium">{day}</p><article className="rounded-2xl border border-zoom-border p-4"><Link href={`/meetings/${meeting.meeting_code}`} className="break-words font-semibold text-zoom-blue hover:underline">{meeting.title}</Link><p className="mt-1 font-semibold">{time(start)} - {time(end)}</p><p className="mt-1 text-sm text-zoom-grey">Meeting ID: {meeting.formatted_code}</p><div className="mt-4"><CopyInviteButton meetingCode={meeting.meeting_code} /></div></article></div>;
+  }
   return (
     <article className={`grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2 py-4 transition hover:bg-zoom-light ${compact ? "px-0" : "px-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center"}`}>
       <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-blue-50 text-zoom-blue">
