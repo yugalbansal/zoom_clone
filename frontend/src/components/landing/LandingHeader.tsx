@@ -60,17 +60,17 @@ export default function LandingHeader() {
   }
 
   return (
-    <header className="relative z-40 bg-[#0a0f2e] text-white">
-      <div className="mx-auto flex h-[72px] max-w-[1440px] items-center gap-4 px-4 sm:px-6 lg:px-10">
+    <header className="relative z-40 bg-[#05082e] text-white">
+      <div className="flex h-[76px] items-center gap-3 px-5 lg:px-8">
         <Link
           href="/"
-          className="shrink-0 text-[34px] font-bold lowercase leading-none tracking-tight"
+          className="shrink-0 text-[38px] font-black lowercase leading-none tracking-[-0.045em]"
           aria-label="Zoom home"
         >
           zoom
         </Link>
 
-        <nav className="ml-4 hidden items-center gap-1 lg:flex" aria-label="Primary">
+        <nav className="ml-7 hidden items-center gap-1.5 lg:flex" aria-label="Primary">
           {NAV_ITEMS.map((item) => (
             <div key={item.label} className="relative">
               {item.children ? (
@@ -80,8 +80,8 @@ export default function LandingHeader() {
                   aria-expanded={openMenu === item.label}
                   className="flex items-center gap-1 rounded-full px-3 py-2 text-[15px] font-medium hover:bg-white/10"
                 >
+                  {item.sparkle && <Sparkles className="h-[18px] w-[18px] text-violet-400" />}
                   {item.label}
-                  {item.sparkle && <Sparkles className="h-4 w-4 text-sky-300" />}
                   <ChevronDown className="h-4 w-4 opacity-80" />
                 </button>
               ) : (
@@ -159,13 +159,13 @@ export default function LandingHeader() {
           </Link>
           <Link
             href="#plans"
-            className="ml-2 hidden rounded-full bg-white px-5 py-2.5 text-[15px] font-semibold text-[#0a0f2e] hover:bg-blue-50 lg:block"
+            className="ml-3 hidden h-12 items-center rounded-[10px] bg-white px-6 text-[15px] font-semibold text-[#0a0f2e] hover:bg-blue-50 lg:flex"
           >
             Contact Sales
           </Link>
           <Link
             href="/signup"
-            className="ml-2 rounded-full bg-[#0b5cff] px-5 py-2.5 text-[15px] font-semibold text-white hover:bg-blue-700"
+            className="ml-2.5 flex h-12 items-center rounded-[10px] bg-[#0b5cff] px-6 text-[15px] font-semibold text-white hover:bg-[#0a4fe0]"
           >
             Sign Up Free
           </Link>
