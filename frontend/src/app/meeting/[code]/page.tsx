@@ -266,6 +266,9 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
             participants={allParticipants}
             messages={messages}
             onSendMessage={room.sendChat}
+            isHost={room.selfRole === "host"}
+            onMuteAll={room.muteAll}
+            onRemoveParticipant={room.removeParticipant}
             onClose={() => setPanel(null)}
           />
         )}
