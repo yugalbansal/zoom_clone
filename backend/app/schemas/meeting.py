@@ -2,7 +2,7 @@ import re
 import secrets
 from datetime import datetime, timedelta
 
-from typing import Annotated
+from typing import Literal, Annotated
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -124,6 +124,8 @@ class MeetingResponse(BaseModel):
     # True for the current viewer when they are in this meeting's waiting
     # room (joined but not yet admitted by the host).
     is_waiting: bool = False
+    # Set only when invite-join created a guest session for this browser.
+    access_token: str | None = None
 
 
 class InviteMeetingResponse(BaseModel):
@@ -225,3 +227,21 @@ def recurrence_delta(rule: str, every: int) -> timedelta:
     if rule == "monthly":
         return timedelta(days=30 * every)
     return timedelta(days=7 * every)  # weekly (default)
+
+
+class MeetingNoteRequest(BaseModel):
+    content: str = Field(default="", max_length=50_000)
+    transcript: str = Field(default="", max_length=200_000)
+
+
+class MeetingNoteResponse(BaseModel):
+    meeting_code: str
+    title: str
+    content: str
+    transcript: str
+    updated_at: datetime | None = None
+
+
+class MeetingFeedbackRequest(BaseModel):
+    rating: Literal["good", "bad"]
+    comment: str = Field(default="", max_length=1000)

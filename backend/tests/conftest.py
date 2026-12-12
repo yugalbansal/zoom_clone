@@ -13,9 +13,6 @@ from fastapi.testclient import TestClient
 from app.db.database import Base, SessionLocal, engine
 from app.db.seed import seed_if_empty
 from app.main import app
-from app.models.meeting import Meeting
-from app.models.participant import Participant
-from app.models.user import User
 
 
 @pytest.fixture(autouse=True)
@@ -34,9 +31,9 @@ def client():
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         # Start every test from the same seeded state.
-        db.query(Participant).delete()
-        db.query(Meeting).delete()
-        db.query(User).delete()
+        # Children before parents, so foreign keys (enforced) stay valid.
+        for table in reversed(Base.metadata.sorted_tables):
+            db.execute(table.delete())
         db.commit()
         seed_if_empty(db)
     with TestClient(app) as test_client:

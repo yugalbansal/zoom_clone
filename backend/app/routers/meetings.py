@@ -1,16 +1,19 @@
 from uuid import uuid4
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.ratelimit import check_rate_limit
-from app.core.security import get_current_user, set_auth_cookie, user_from_token
+from app.core.security import get_current_user, issue_token, request_token, set_auth_cookie, user_from_token
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.meeting import (
     InstantMeetingRequest,
     InviteMeetingResponse,
     JoinMeetingRequest,
+    MeetingFeedbackRequest,
+    MeetingNoteRequest,
+    MeetingNoteResponse,
     MeetingResponse,
     ParticipantResponse,
     ScheduleMeetingRequest,
@@ -53,6 +56,25 @@ def upcoming(db: Session = Depends(get_db), current_user: User = Depends(get_cur
 @router.get("/recent", response_model=list[MeetingResponse])
 def recent(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     return [meeting_to_response(m, current_user) for m in meeting_service.list_recent(db, current_user)]
+
+
+def _note_response(meeting, note) -> MeetingNoteResponse:
+    return MeetingNoteResponse(
+        meeting_code=meeting.meeting_code,
+        title=meeting.title,
+        content=note.content if note else "",
+        transcript=note.transcript if note else "",
+        updated_at=note.updated_at if note else None,
+    )
+
+
+@router.get("/notes", response_model=list[MeetingNoteResponse])
+def my_notes(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Every meeting note the current user saved, newest first."""
+    return [_note_response(meeting, note) for meeting, note in meeting_service.list_notes(db, current_user)]
 
 
 @router.get("/{code}/invite", response_model=InviteMeetingResponse)
@@ -116,10 +138,10 @@ def join_from_invite(
     payload: JoinMeetingRequest,
     request: Request,
     response: Response,
-    access_token: str | None = Cookie(default=None),
     db: Session = Depends(get_db),
 ):
     check_rate_limit(request, "invite_join", code)
+    access_token = request_token(request)
     meeting = meeting_service.get_meeting_by_code(db, code)
     if meeting.status == "ended":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
@@ -139,9 +161,11 @@ def join_from_invite(
     joined, is_waiting = meeting_service.join_meeting(
         db, user, meeting.meeting_code, payload.display_name, payload.passcode
     )
+    result = meeting_to_response(joined, user, is_waiting=is_waiting)
     if guest:
         set_auth_cookie(response, user)
-    return meeting_to_response(joined, user, is_waiting=is_waiting)
+        result.access_token = issue_token(user)
+    return result
 
 
 @router.post("/{code}/leave", response_model=MeetingResponse)
@@ -177,3 +201,37 @@ def participants(
     current_user: User = Depends(get_current_user),
 ):
     return meeting_service.list_active_participants(db, code)
+
+
+@router.get("/{code}/notes", response_model=MeetingNoteResponse)
+def get_notes(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    meeting, note = meeting_service.get_note(db, current_user, code)
+    return _note_response(meeting, note)
+
+
+@router.put("/{code}/notes", response_model=MeetingNoteResponse)
+def put_notes(
+    code: str,
+    payload: MeetingNoteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    meeting, note = meeting_service.save_note(
+        db, current_user, code, payload.content, payload.transcript
+    )
+    return _note_response(meeting, note)
+
+
+@router.post("/{code}/feedback", status_code=status.HTTP_201_CREATED)
+def feedback(
+    code: str,
+    payload: MeetingFeedbackRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    meeting_service.add_feedback(db, current_user, code, payload.rating, payload.comment)
+    return {"detail": "Thanks for your feedback"}

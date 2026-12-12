@@ -1,9 +1,9 @@
 """WebSocket endpoint for meeting signaling, presence, chat, host actions.
 
 One socket per browser tab in a meeting. Authentication reuses the REST
-session cookie: the browser sends it on the handshake (including
-cross-origin, with the production SameSite=None/Secure settings), so no
-token ever appears in a URL or in page JavaScript.
+session: the cookie when the browser sends it on the handshake, otherwise
+the same JWT passed as the ``token`` query parameter (browsers cannot set
+headers on a WebSocket, and many block cross-site cookies).
 """
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
@@ -79,7 +79,9 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         await websocket.close(code=CLOSE_BAD_ORIGIN)
         return
 
-    user = user_from_token_from_cookie(websocket.cookies.get(COOKIE_NAME))
+    user = user_from_token_from_cookie(
+        websocket.query_params.get("token") or websocket.cookies.get(COOKIE_NAME)
+    )
     if user is None:
         await websocket.close(code=CLOSE_UNAUTHENTICATED)
         return
@@ -201,6 +203,7 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
             if peer.admission == "admitted"
             else [],
             "waiting": waiting_rows if peer.admission == "admitted" else [],
+            **_room_state(meeting_code, peer),
         },
     )
     if peer.admission == "admitted":
@@ -300,7 +303,9 @@ async def _handle_message(
                 )
                 return False
         await signaling.broadcast(
-            meeting_code, signaling.chat_message(peer, message["text"])
+            meeting_code,
+            signaling.chat_message(peer, message["text"]),
+            group=peer.group,
         )
         return False
 
@@ -331,6 +336,14 @@ async def _handle_message(
         return False
 
     if message_type == "media-state":
+        permissions = _permissions(meeting_code)
+        if peer.role != "host":
+            if peer.muted and not message["muted"] and not permissions["unmute_self"]:
+                await signaling.send(peer, {"type": "force-mute", "message": "The host has disabled unmuting"})
+                return False
+            if peer.video_off and not message["video_off"] and not permissions["start_video"]:
+                await signaling.send(peer, {"type": "force-video-off", "message": "The host has disabled starting video"})
+                return False
         peer.muted = message["muted"]
         peer.video_off = message["video_off"]
         await signaling.broadcast(
@@ -345,11 +358,200 @@ async def _handle_message(
         )
         return False
 
+    if message_type == "caption":
+        if peer.role != "host" and not _permissions(meeting_code)["captions"]:
+            await signaling.send(peer, {"type": "error", "message": "The host has turned off captions"})
+            return False
+        await signaling.broadcast(
+            meeting_code,
+            {
+                "type": "caption",
+                "peer_id": peer.peer_id,
+                "display_name": peer.display_name,
+                "text": message["text"].strip(),
+                "final": bool(message.get("final", False)),
+            },
+            exclude_peer_id=peer.peer_id,
+            group=peer.group,
+        )
+        return False
+
+    if message_type in ("whiteboard-stroke", "whiteboard-clear"):
+        room = signaling.registry.room(meeting_code)
+        if room is None:
+            return False
+        if peer.role != "host" and not room.permissions["whiteboard"]:
+            await signaling.send(peer, {"type": "error", "message": "The host has turned off whiteboards"})
+            return False
+        if message_type == "whiteboard-clear":
+            room.whiteboard.clear()
+            await signaling.broadcast(
+                meeting_code, {"type": "whiteboard-clear", "by": peer.display_name}
+            )
+            return False
+        stroke = {
+            "color": message["stroke"]["color"],
+            "width": message["stroke"]["width"],
+            "points": message["stroke"]["points"],
+            "erase": bool(message["stroke"].get("erase", False)),
+        }
+        room.whiteboard.append(stroke)
+        # Keep memory bounded: the oldest strokes go first.
+        del room.whiteboard[: max(0, len(room.whiteboard) - signaling.MAX_WHITEBOARD_STROKES)]
+        await signaling.broadcast(
+            meeting_code,
+            {"type": "whiteboard-stroke", "stroke": stroke},
+            exclude_peer_id=peer.peer_id,
+        )
+        return False
+
+    if message_type == "rename":
+        target_id = message.get("peer_id") or peer.peer_id
+        target = signaling.registry.get(meeting_code, target_id)
+        if target is None:
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        if target.peer_id != peer.peer_id and peer.role != "host":
+            await signaling.send(peer, {"type": "error", "message": "Only the host can do that"})
+            return False
+        if target.peer_id == peer.peer_id and peer.role != "host" and not _permissions(meeting_code)["rename_self"]:
+            await signaling.send(peer, {"type": "error", "message": "The host has disabled renaming"})
+            return False
+        target.display_name = message["name"].strip()
+        _store_display_name(meeting_id, target)
+        await signaling.broadcast(
+            meeting_code,
+            {"type": "peer-renamed", "peer_id": target.peer_id, "display_name": target.display_name},
+        )
+        return False
+
+    if message_type == "share-state":
+        enabled = bool(message["enabled"])
+        permissions = _permissions(meeting_code)
+        if enabled:
+            if peer.role != "host" and not permissions["share_screen"]:
+                await signaling.send(peer, {"type": "share-denied", "message": "The host has disabled screen sharing"})
+                return False
+            others = [
+                p for p in signaling.registry.peers(meeting_code)
+                if p.sharing and p.peer_id != peer.peer_id and p.group == peer.group
+            ]
+            if others and not permissions["share_multiple"]:
+                if peer.role != "host":
+                    await signaling.send(
+                        peer,
+                        {"type": "share-denied", "message": f"You cannot share while {others[0].display_name} is sharing"},
+                    )
+                    return False
+                # The host overrides the current sharer.
+                for other in others:
+                    other.sharing = False
+                    await signaling.send(other, {"type": "stop-share", "message": f"{peer.display_name} started sharing"})
+                    await signaling.broadcast(
+                        meeting_code, {"type": "share-state", "peer_id": other.peer_id, "enabled": False}
+                    )
+        peer.sharing = enabled
+        await signaling.broadcast(
+            meeting_code,
+            {"type": "share-state", "peer_id": peer.peer_id, "enabled": enabled},
+        )
+        return False
+
+    if message_type == "breakout-join":
+        room = signaling.registry.room(meeting_code)
+        group = message["group"]
+        if room is None or group > len(room.breakouts):
+            await signaling.send(peer, {"type": "error", "message": "That breakout room is closed"})
+            return False
+        # Participants may only return to the main session themselves; the
+        # host may visit any open room.
+        if peer.role != "host" and group != 0:
+            await signaling.send(peer, {"type": "error", "message": "Only the host can do that"})
+            return False
+        peer.group = group
+        await _broadcast_breakouts(meeting_code)
+        return False
+
     # Everything below is a host control, enforced here on the server.
     if peer.role != "host":
         await signaling.send(
             peer,
             {"type": "error", "message": "Only the host can do that"},
+        )
+        return False
+
+    if message_type == "mute-participant":
+        target = _target(meeting_code, message["peer_id"], peer)
+        if target is None:
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        target.muted = True
+        await signaling.send(target, {"type": "mute-all", "from_name": peer.display_name})
+        await signaling.broadcast(
+            meeting_code,
+            {"type": "media-state", "peer_id": target.peer_id, "muted": True, "video_off": target.video_off},
+            exclude_peer_id=target.peer_id,
+        )
+        return False
+
+    if message_type == "ask-start-video":
+        target = _target(meeting_code, message["peer_id"], peer)
+        if target is None:
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        await signaling.send(target, {"type": "ask-start-video", "from_name": peer.display_name})
+        return False
+
+    if message_type == "make-host":
+        target = _target(meeting_code, message["peer_id"], peer)
+        if target is None:
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        # Co-host for this live session: host controls in the room. The
+        # scheduled meeting itself (edit, end for all) stays with its owner.
+        target.role = "host"
+        await signaling.broadcast(
+            meeting_code, {"type": "role-changed", "peer_id": target.peer_id, "role": "host"}
+        )
+        return False
+
+    if message_type == "permissions":
+        room = signaling.registry.room(meeting_code)
+        if room is None:
+            return False
+        room.permissions.update(message["permissions"])
+        await signaling.broadcast(
+            meeting_code, {"type": "permissions", "permissions": room.permissions}
+        )
+        return False
+
+    if message_type == "breakout-open":
+        room = signaling.registry.room(meeting_code)
+        if room is None:
+            return False
+        room.breakouts = [name.strip() for name in message["rooms"]]
+        assignments: dict = message["assignments"]
+        for other in signaling.registry.peers(meeting_code):
+            if other.admission == "admitted":
+                other.group = int(assignments.get(other.peer_id, 0))
+        await _broadcast_breakouts(meeting_code)
+        return False
+
+    if message_type == "breakout-close":
+        room = signaling.registry.room(meeting_code)
+        if room is None:
+            return False
+        room.breakouts = []
+        for other in signaling.registry.peers(meeting_code):
+            other.group = 0
+        await _broadcast_breakouts(meeting_code)
+        return False
+
+    if message_type == "breakout-broadcast":
+        await signaling.broadcast(
+            meeting_code,
+            {"type": "breakout-message", "from_name": peer.display_name, "text": message["text"].strip()},
+            exclude_peer_id=peer.peer_id,
         )
         return False
 
@@ -430,6 +632,7 @@ async def _handle_message(
                 "type": "admitted",
                 "participants": admitted,
                 "peer": target.to_public(),
+                **_room_state(meeting_code, target),
             },
         )
         await signaling.broadcast(
@@ -503,3 +706,60 @@ def _mark_participant_left(meeting_code: str, meeting_id: int, target: signaling
             participant.left_at = utcnow()
             db.commit()
 
+
+def _permissions(meeting_code: str) -> dict:
+    room = signaling.registry.room(meeting_code)
+    return room.permissions if room else dict(signaling.DEFAULT_PERMISSIONS)
+
+
+def _room_state(meeting_code: str, peer: signaling.Peer) -> dict:
+    """Room-wide state a newly connected (admitted) client needs."""
+    room = signaling.registry.room(meeting_code)
+    if room is None or peer.admission != "admitted":
+        return {"permissions": dict(signaling.DEFAULT_PERMISSIONS), "whiteboard": [], "breakouts": []}
+    return {
+        "permissions": room.permissions,
+        "whiteboard": room.whiteboard,
+        "breakouts": room.breakouts,
+    }
+
+
+def _target(meeting_code: str, peer_id: str, actor: signaling.Peer) -> signaling.Peer | None:
+    target = signaling.registry.get(meeting_code, peer_id)
+    if target is None or target.peer_id == actor.peer_id or target.admission != "admitted":
+        return None
+    return target
+
+
+async def _broadcast_breakouts(meeting_code: str) -> None:
+    room = signaling.registry.room(meeting_code)
+    if room is None:
+        return
+    await signaling.broadcast(
+        meeting_code,
+        {
+            "type": "breakouts",
+            "rooms": room.breakouts,
+            "groups": {
+                p.peer_id: p.group
+                for p in room.peers.values()
+                if p.admission == "admitted"
+            },
+        },
+    )
+
+
+def _store_display_name(meeting_id: int, target: signaling.Peer) -> None:
+    with SessionLocal() as db:
+        row = db.scalar(
+            select(Participant)
+            .where(
+                Participant.meeting_id == meeting_id,
+                Participant.user_id == target.user_id,
+                Participant.left_at.is_(None),
+            )
+            .order_by(Participant.joined_at.desc())
+        )
+        if row is not None:
+            row.display_name = target.display_name
+            db.commit()

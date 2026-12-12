@@ -31,6 +31,59 @@ CLIENT_MESSAGE_TYPES = {
     "waiting-room",
     "lock-meeting",
     "chat-permission",
+    # Live captions: each client transcribes its own microphone with the
+    # browser speech API and shares the text; the server only relays it.
+    "caption",
+    # Shared whiteboard: strokes are kept per room so late joiners see them.
+    "whiteboard-stroke",
+    "whiteboard-clear",
+    # Rename yourself (when allowed) or, as host, another participant.
+    "rename",
+    # Screen-share presence, used for "one participant shares at a time".
+    "share-state",
+    # Host-only controls.
+    "mute-participant",
+    "ask-start-video",
+    "make-host",
+    "permissions",
+    "breakout-open",
+    "breakout-close",
+    "breakout-broadcast",
+    "breakout-join",
+}
+# Host controls checked on the server against the peer's role.
+HOST_TYPES = {
+    "mute-all",
+    "remove-participant",
+    "admit-participant",
+    "waiting-room",
+    "lock-meeting",
+    "chat-permission",
+    "mute-participant",
+    "ask-start-video",
+    "make-host",
+    "permissions",
+    "breakout-open",
+    "breakout-close",
+    "breakout-broadcast",
+}
+MAX_CAPTION_LENGTH = 500
+MAX_NAME_LENGTH = 120
+MAX_STROKE_POINTS = 2000
+MAX_WHITEBOARD_STROKES = 3000
+MAX_BREAKOUT_ROOMS = 20
+# Participant permissions the host can toggle (Host tools > permissions).
+DEFAULT_PERMISSIONS = {
+    "unmute_self": True,
+    "start_video": True,
+    "rename_self": True,
+    "share_screen": True,
+    "share_multiple": False,
+    "whiteboard": True,
+    "captions": True,
+    "notes": True,
+    "ai_summary": True,
+    "ai_questions": True,
 }
 # Relayed only to the addressed peer, never broadcast: an offer meant for
 # one peer is meaningless (and a privacy leak) to everyone else.
@@ -50,6 +103,10 @@ class Peer:
     # "admitted" peers are in the room; "waiting" peers hold a socket but
     # receive/send no media or chat until the host admits them.
     admission: str = "admitted"
+    # 0 is the main session; 1..N are breakout rooms. WebRTC connections,
+    # chat and captions are scoped to peers with the same group.
+    group: int = 0
+    sharing: bool = False
 
     def to_public(self) -> dict:
         """What other clients may see. Never expose the socket or email."""
@@ -62,12 +119,18 @@ class Peer:
             "video_off": self.video_off,
             "hand_raised": self.hand_raised,
             "admission": self.admission,
+            "group": self.group,
+            "sharing": self.sharing,
         }
 
 
 @dataclass
 class Room:
     peers: dict[str, Peer] = field(default_factory=dict)
+    permissions: dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_PERMISSIONS))
+    whiteboard: list[dict] = field(default_factory=list)
+    # Names of open breakout rooms (index + 1 is the group number).
+    breakouts: list[str] = field(default_factory=list)
 
 
 class RoomRegistry:
@@ -97,6 +160,9 @@ class RoomRegistry:
         room = self._rooms.get(meeting_code)
         return room.peers.get(peer_id) if room else None
 
+    def room(self, meeting_code: str) -> Room | None:
+        return self._rooms.get(meeting_code)
+
     def peers(self, meeting_code: str) -> list[Peer]:
         room = self._rooms.get(meeting_code)
         return list(room.peers.values()) if room else []
@@ -123,13 +189,20 @@ async def send(peer: Peer, message: dict) -> bool:
 
 
 async def broadcast(
-    meeting_code: str, message: dict, exclude_peer_id: str | None = None
+    meeting_code: str,
+    message: dict,
+    exclude_peer_id: str | None = None,
+    group: int | None = None,
 ) -> None:
+    """Send to every admitted peer, optionally only one breakout group."""
     for peer in registry.peers(meeting_code):
         # The waiting room is a security boundary: waiting peers do not
         # receive chat, peer identities, media state, or meeting controls.
-        if peer.peer_id != exclude_peer_id and peer.admission == "admitted":
-            await send(peer, message)
+        if peer.peer_id == exclude_peer_id or peer.admission != "admitted":
+            continue
+        if group is not None and peer.group != group:
+            continue
+        await send(peer, message)
 
 
 def validate_client_message(raw: object) -> dict | None:
@@ -171,13 +244,80 @@ def validate_client_message(raw: object) -> dict | None:
             return None
     if message_type == "reaction" and raw.get("emoji") not in {"👏", "👍", "❤️", "😂", "🎉", "☝️"}:
         return None
-    if message_type in ("waiting-room", "lock-meeting", "chat-permission"):
+    if message_type in ("waiting-room", "lock-meeting", "chat-permission", "share-state"):
         if not isinstance(raw.get("enabled"), bool):
+            return None
+    if message_type == "caption":
+        text = raw.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_CAPTION_LENGTH:
+            return None
+        if not isinstance(raw.get("final", False), bool):
+            return None
+    if message_type == "whiteboard-stroke":
+        stroke = raw.get("stroke")
+        if not _valid_stroke(stroke):
+            return None
+    if message_type == "rename":
+        name = raw.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_NAME_LENGTH:
+            return None
+        if "peer_id" in raw and not isinstance(raw["peer_id"], str):
+            return None
+    if message_type in ("mute-participant", "ask-start-video", "make-host"):
+        if not isinstance(raw.get("peer_id"), str) or not raw["peer_id"]:
+            return None
+    if message_type == "permissions":
+        values = raw.get("permissions")
+        if not isinstance(values, dict) or not values:
+            return None
+        if any(key not in DEFAULT_PERMISSIONS or not isinstance(value, bool) for key, value in values.items()):
+            return None
+    if message_type == "breakout-open":
+        rooms = raw.get("rooms")
+        assignments = raw.get("assignments")
+        if not isinstance(rooms, list) or not 1 <= len(rooms) <= MAX_BREAKOUT_ROOMS:
+            return None
+        if any(not isinstance(name, str) or not name.strip() or len(name) > 60 for name in rooms):
+            return None
+        if not isinstance(assignments, dict):
+            return None
+        if any(not isinstance(k, str) or not isinstance(v, int) or not 0 <= v <= len(rooms) for k, v in assignments.items()):
+            return None
+    if message_type == "breakout-broadcast":
+        text = raw.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_CHAT_LENGTH:
+            return None
+    if message_type == "breakout-join":
+        if not isinstance(raw.get("group"), int) or raw["group"] < 0:
             return None
     return raw
 
 
+def _valid_stroke(stroke: object) -> bool:
+    """A stroke is a colour, a width and normalised 0..1 points."""
+    if not isinstance(stroke, dict):
+        return False
+    color = stroke.get("color")
+    width = stroke.get("width")
+    points = stroke.get("points")
+    if not isinstance(color, str) or len(color) > 20:
+        return False
+    if not isinstance(width, (int, float)) or not 0 < width <= 40:
+        return False
+    if not isinstance(points, list) or not 1 <= len(points) <= MAX_STROKE_POINTS:
+        return False
+    for point in points:
+        if (
+            not isinstance(point, list)
+            or len(point) != 2
+            or not all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in point)
+        ):
+            return False
+    return True
+
+
 def chat_message(peer: Peer, text: str) -> dict:
+    """Build a chat event (in-memory only; never stored)."""
     return {
         "type": "chat",
         "id": uuid.uuid4().hex,

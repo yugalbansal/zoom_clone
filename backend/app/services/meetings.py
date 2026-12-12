@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.meeting import Meeting
+from app.models.meeting_notes import MeetingFeedback, MeetingNote
 from app.models.participant import Participant
 from app.models.user import User, utcnow
 from app.schemas.meeting import (
@@ -435,3 +436,62 @@ def mark_disconnected(db: Session, meeting_id: int, user_id: int) -> None:
     if active is not None:
         active.left_at = utcnow()
         db.commit()
+
+
+def _ensure_member(db: Session, meeting: Meeting, user: User) -> None:
+    """Notes and feedback are for the host and people who joined."""
+    if meeting.host_id == user.id:
+        return
+    joined = db.scalar(
+        select(Participant.id).where(
+            Participant.meeting_id == meeting.id, Participant.user_id == user.id
+        )
+    )
+    if joined is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Join this meeting first")
+
+
+def get_note(db: Session, user: User, raw_code: str) -> tuple[Meeting, MeetingNote | None]:
+    meeting = get_meeting_by_code(db, raw_code)
+    _ensure_member(db, meeting, user)
+    note = db.scalar(
+        select(MeetingNote).where(
+            MeetingNote.meeting_id == meeting.id, MeetingNote.user_id == user.id
+        )
+    )
+    return meeting, note
+
+
+def save_note(db: Session, user: User, raw_code: str, content: str, transcript: str) -> tuple[Meeting, MeetingNote]:
+    meeting, note = get_note(db, user, raw_code)
+    if note is None:
+        note = MeetingNote(meeting_id=meeting.id, user_id=user.id)
+        db.add(note)
+    note.content = content
+    note.transcript = transcript
+    note.updated_at = utcnow()
+    db.commit()
+    db.refresh(note)
+    return meeting, note
+
+
+def list_notes(db: Session, user: User) -> list[tuple[Meeting, MeetingNote]]:
+    rows = db.execute(
+        select(Meeting, MeetingNote)
+        .join(MeetingNote, MeetingNote.meeting_id == Meeting.id)
+        .where(MeetingNote.user_id == user.id)
+        .order_by(MeetingNote.updated_at.desc())
+    ).all()
+    return [(meeting, note) for meeting, note in rows]
+
+
+def add_feedback(db: Session, user: User, raw_code: str, rating: str, comment: str) -> MeetingFeedback:
+    meeting = get_meeting_by_code(db, raw_code)
+    _ensure_member(db, meeting, user)
+    feedback = MeetingFeedback(
+        meeting_id=meeting.id, user_id=user.id, rating=rating, comment=comment.strip()
+    )
+    db.add(feedback)
+    db.commit()
+    db.refresh(feedback)
+    return feedback

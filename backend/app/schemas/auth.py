@@ -45,6 +45,9 @@ class UserResponse(BaseModel):
     language: str = "English"
     personal_meeting_code: str = ""
     personal_meeting_formatted: str = ""
+    # Returned only by sign-in endpoints so the SPA can send it as a Bearer
+    # header when the browser blocks the cross-site session cookie.
+    access_token: str | None = None
 
     model_config = {"from_attributes": True}
 

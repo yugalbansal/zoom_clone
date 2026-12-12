@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.ratelimit import check_rate_limit
-from app.core.security import clear_auth_cookie, get_current_user, set_auth_cookie
+from app.core.security import clear_auth_cookie, get_current_user, issue_token, set_auth_cookie
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.auth import LoginRequest, SignupRequest, UpdateProfileRequest, UserResponse
@@ -10,6 +10,12 @@ from app.schemas.meeting import format_meeting_code
 from app.services import auth as auth_service
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+def with_token(user: User) -> UserResponse:
+    response = to_response(user)
+    response.access_token = issue_token(user)
+    return response
 
 
 def to_response(user: User) -> UserResponse:
@@ -32,7 +38,7 @@ def signup(payload: SignupRequest, request: Request, response: Response, db: Ses
     check_rate_limit(request, "signup", payload.email)
     user = auth_service.signup(db, payload)
     set_auth_cookie(response, user)
-    return to_response(user)
+    return with_token(user)
 
 
 @router.post("/login", response_model=UserResponse)
@@ -40,16 +46,17 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
     check_rate_limit(request, "login", payload.email)
     user = auth_service.login(db, payload)
     set_auth_cookie(response, user)
-    return to_response(user)
+    return with_token(user)
 
 
 @router.post("/demo", response_model=UserResponse)
 def demo_login(request: Request, response: Response, db: Session = Depends(get_db)):
-    # Explicit action only (the "Open demo" link) — never automatic.
+    # The assignment assumes a default signed-in user: the SPA calls this
+    # when a visitor has no session and has not explicitly signed out.
     check_rate_limit(request, "demo")
     user = auth_service.demo_login(db)
     set_auth_cookie(response, user)
-    return to_response(user)
+    return with_token(user)
 
 
 @router.post("/logout")

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
-from fastapi import Cookie, Depends, HTTPException, Response, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -90,11 +90,33 @@ def token_claims(access_token: str | None) -> tuple[int, int] | None:
         return None
 
 
+def request_token(request: Request) -> str | None:
+    """Read the session token from the Authorization header or the cookie.
+
+    The cookie works when frontend and API share a site. Browsers that
+    block third-party cookies (Safari, incognito windows) drop it when the
+    frontend (Vercel) and the API (Railway) live on different sites, so the
+    frontend also sends the same JWT as a Bearer header. Both carry the
+    exact same token and pass the same checks.
+    """
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        token = header[7:].strip()
+        if token:
+            return token
+    return request.cookies.get(COOKIE_NAME)
+
+
+def issue_token(user: User) -> str:
+    return create_access_token(user.id, getattr(user, "token_version", 0) or 0)
+
+
 def get_current_user(
-    access_token: str | None = Cookie(default=None),
+    request: Request,
     db: Session = Depends(get_db),
 ) -> User:
-    """Resolve the logged-in user from the JWT cookie, or return 401."""
+    """Resolve the logged-in user from the Bearer header or cookie, or 401."""
+    access_token = request_token(request)
     if not access_token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
     claims = token_claims(access_token)
