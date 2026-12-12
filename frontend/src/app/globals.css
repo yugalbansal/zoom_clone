@@ -5,3 +5,133 @@
 body {
   @apply bg-white text-zoom-dark antialiased;
 }
+
+html,
+body {
+  overflow-x: clip;
+}
+
+:focus-visible {
+  outline: 2px solid #0b5cff;
+  outline-offset: 3px;
+}
+
+@font-face {
+  font-family: "Zoom Inter";
+  src: url("/zoom-reference/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Zoom Newsreader";
+  src: url("/zoom-reference/newsreader.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+body {
+  font-family: "Zoom Inter", Arial, sans-serif;
+}
+
+.zoom-editorial {
+  font-family: "Zoom Newsreader", Georgia, "Times New Roman", serif;
+  font-weight: 500;
+}
+
+.zoom-home-hero {
+  background: radial-gradient(ellipse 400% 240% at 50% 100%, #fff, #fff 10%, 15%, #c7c5fd 16%, rgb(154 103 250 / 60%) 17%, 21%, #264cab 28%, 35%, #00031d 45%, #00031d);
+}
+
+.zoom-marketing-footer {
+  background: linear-gradient(180deg, #020318, #070944);
+}
+
+.zoom-portal-footer {
+  background: #38384b;
+}
+
+.zoom-footer-control {
+  background: rgb(255 255 255 / 10%);
+}
+
+.zoom-video-control,
+.zoom-story-shade {
+  background: rgb(0 0 0 / 50%);
+}
+
+.zoom-solution-tab {
+  border-color: transparent;
+}
+
+.zoom-solution-tab:hover,
+.zoom-solution-tab[aria-pressed="true"] {
+  border-color: #0b5cff;
+  background: #f1f6fd;
+}
+
+.zoom-news-card {
+  background: linear-gradient(180deg, #0b5cff, #08115c);
+}
+
+.zoom-portal-utility { background: #02051d; }
+.zoom-portal-navigation { color: #626283; }
+.zoom-portal-rail { background: #f5f5f8; }
+.zoom-portal-card { border-radius: 14px; background: white; box-shadow: 0 5px 22px rgb(24 43 77 / 9%); }
+.zoom-portal-soft { background: #eff2f4; }
+.zoom-portal-blue { background: #0d6bde; }
+.zoom-portal-host { background: #f26c22; }
+
+.zoom-auth-side {
+  background: #f4f6f7;
+}
+
+.zoom-auth-benefits {
+  box-shadow: 0 2px 7px rgb(0 0 0 / 16%);
+}
+
+.zoom-auth-check {
+  background: #17cf59;
+}
+
+.zoom-auth-field {
+  position: relative;
+  display: grid;
+  height: 48px;
+  grid-template-rows: 16px minmax(0, 1fr);
+  border: 1px solid #c1c6ce;
+  border-radius: 12px;
+  padding: 3px 11px;
+  background: white;
+}
+
+.zoom-auth-field:focus-within {
+  border-color: #438cff;
+  box-shadow: inset 0 0 0 1px #438cff;
+}
+
+.zoom-auth-field > span {
+  font-size: 12px;
+  line-height: 16px;
+  color: #6e7680;
+}
+
+.zoom-auth-field input {
+  min-width: 0;
+  background: transparent;
+  font-size: 15px;
+  outline: none;
+}
+
+.zoom-auth-submit {
+  background: #0d6bde;
+}
+
+.zoom-auth-submit:hover:not(:disabled) {
+  background: #0959bb;
+}
+
+.zoom-auth-submit:disabled {
+  background: #e9eaec;
+  color: #a4abb6;
+}

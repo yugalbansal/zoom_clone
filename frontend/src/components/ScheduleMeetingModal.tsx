@@ -12,11 +12,11 @@ interface ScheduleMeetingModalProps {
 }
 
 function defaultDateTime(): string {
-  const date = new Date(Date.now() + 60 * 60 * 1000);
-  date.setMinutes(0, 0, 0);
+  const date = new Date(Date.now() + 30 * 60 * 1000);
+  date.setSeconds(0, 0);
   // datetime-local wants local time without a timezone suffix.
   const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:00`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleMeetingModalProps) {
@@ -76,7 +76,7 @@ export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleM
   }
 
   const inputClass =
-    "rounded-lg border border-zoom-border px-3 py-2.5 font-normal outline-none focus:border-zoom-blue focus:ring-2 focus:ring-blue-100";
+    "min-w-0 rounded-lg border border-zoom-border px-3 py-2.5 font-normal outline-none focus:border-zoom-blue focus:ring-2 focus:ring-blue-100";
 
   return (
     <Modal title="Schedule Meeting" onClose={onClose}>
@@ -87,6 +87,7 @@ export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleM
             value={title}
             onChange={(event) => setTitle(event.target.value)}
             placeholder="Team sync"
+            required maxLength={200}
             autoFocus
             className={inputClass}
           />
@@ -97,6 +98,7 @@ export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleM
             value={description}
             onChange={(event) => setDescription(event.target.value)}
             rows={3}
+            maxLength={2000}
             className={inputClass}
           />
         </label>
@@ -105,6 +107,7 @@ export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleM
             Date and time
             <input
               type="datetime-local"
+              required
               value={startTime}
               onChange={(event) => setStartTime(event.target.value)}
               className={inputClass}
@@ -125,7 +128,7 @@ export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleM
             </select>
           </label>
         </div>
-        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+        {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
         <button
           type="submit"
           disabled={submitting}

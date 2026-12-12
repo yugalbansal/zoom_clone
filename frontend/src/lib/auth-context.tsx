@@ -1,12 +1,14 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { api } from "./api";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { api, ApiError } from "./api";
 import type { User } from "./types";
 
 interface AuthState {
   user: User | null;
   loading: boolean;
+  sessionError: string;
+  refreshSession: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   signup: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -18,31 +20,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    async function loadSession() {
+  const [sessionError, setSessionError] = useState("");
+  const pendingSession = useRef<Promise<void> | null>(null);
+
+  const refreshSession = useCallback(() => {
+    if (pendingSession.current) return pendingSession.current;
+    setLoading(true);
+    setSessionError("");
+    pendingSession.current = (async () => {
       try {
-        setUser(await api.me());
-      } catch {
-        // No session: the brief assumes a default logged-in user, so fall
-        // back to the seeded demo account instead of a login wall.
         try {
-          setUser(await api.demoLogin());
-        } catch {
-          setUser(null);
+          setUser(await api.me());
+        } catch (err) {
+          if (!(err instanceof ApiError) || err.status !== 401) throw err;
+          await api.demoLogin();
+          setUser(await api.me());
         }
+      } catch (err) {
+        setUser(null);
+        setSessionError(
+          err instanceof ApiError && err.status === 401
+            ? "The browser did not accept the demo session cookie."
+            : "Could not connect to the meeting server.",
+        );
       } finally {
         setLoading(false);
+        pendingSession.current = null;
       }
-    }
-    loadSession();
+    })();
+    return pendingSession.current;
   }, []);
+
+  useEffect(() => { void refreshSession(); }, [refreshSession]);
 
   const login = useCallback(async (email: string, password: string) => {
     setUser(await api.login(email, password));
+    setSessionError("");
   }, []);
 
   const signup = useCallback(async (name: string, email: string, password: string) => {
     setUser(await api.signup(name, email, password));
+    setSessionError("");
   }, []);
 
   const logout = useCallback(async () => {
@@ -53,7 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, signup, logout }}>
+    <AuthContext.Provider value={{ user, loading, sessionError, refreshSession, login, signup, logout }}>
       {children}
     </AuthContext.Provider>
   );

@@ -1,45 +1,64 @@
 "use client";
 
-import Link from "next/link";
+import { useState, type FormEvent } from "react";
+import Image from "next/image";
+import Link from "@/components/LocalLink";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { Check, ChevronDown, KeyRound } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
-/**
- * Sign in / sign up modelled on the Zoom web portal sign-in page:
- * centred wordmark and card, email + password, blue primary button,
- * then SSO and social sign-in options below a divider. Social/SSO
- * are honest placeholders in this clone — email and the demo
- * account are the working paths.
- */
+type Step = "birth-year" | "email" | "credentials";
 
-const SOCIAL = [
-  { label: "SSO", mark: "SSO" },
-  { label: "Apple", mark: "" },
-  { label: "Google", mark: "G" },
-  { label: "Facebook", mark: "f" },
-  { label: "Microsoft", mark: "M" },
+const benefits = [
+  "Up to 40 minutes and 100 participants per meeting",
+  "Share AI Docs",
+  "Three editable whiteboards",
+  "Unlimited instant messaging",
+  "Up to five two-minute video messages",
 ];
+const providers = ["SSO", "Apple", "Google", "Facebook", "Microsoft"];
+const terms = "";
+const privacy = "";
 
 export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
-  const { login, signup } = useAuth();
+  const { login, signup, loading } = useAuth();
   const router = useRouter();
+  const isSignup = mode === "signup";
+  const [step, setStep] = useState<Step>(isSignup ? "birth-year" : "email");
+  const [birthYear, setBirthYear] = useState("");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const isSignup = mode === "signup";
+  const birthStep = step === "birth-year";
+  const validYear = /^\d{4}$/.test(birthYear) && Number(birthYear) >= 1900 && Number(birthYear) <= new Date().getFullYear();
+  const title = birthStep ? "Get started with Zoom" : isSignup ? step === "email" ? "Sign up" : "Create your account" : "Sign in";
 
-  async function handleSubmit(event: React.FormEvent) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+    if (step === "birth-year") {
+      if (!validYear) {
+        setError("Enter a valid four-digit birth year.");
+        return;
+      }
+      setBirthYear("");
+      setStep("email");
+      return;
+    }
+    if (step === "email") {
+      setEmail(email.trim());
+      setStep("credentials");
+      return;
+    }
+    if (submitting || loading) return;
     setSubmitting(true);
     try {
-      if (isSignup) await signup(name.trim(), email.trim(), password);
-      else await login(email.trim(), password);
+      if (isSignup) await signup(name.trim(), email, password);
+      else await login(email, password);
       router.push("/dashboard");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong.");
@@ -47,150 +66,110 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
     }
   }
 
-  const inputClass =
-    "w-full rounded-[10px] border border-[#c9c9d4] px-3.5 py-3 text-[15px] font-normal outline-none transition placeholder:text-[#9a9aad] focus:border-[#0b5cff] focus:ring-[3px] focus:ring-blue-100";
+  function changeEmail() {
+    setPassword("");
+    setShowPassword(false);
+    setError("");
+    setStep("email");
+  }
 
   return (
-    <main className="flex min-h-screen flex-col bg-white">
-      <header className="flex items-center justify-between px-6 py-5 sm:px-10">
-        <Link
-          href="/"
-          className="text-[34px] font-black lowercase leading-none tracking-[-0.045em] text-[#0b5cff]"
-        >
-          zoom
+    <div className="min-h-dvh bg-white text-zoom-dark">
+      <header className="flex h-16 items-center justify-between gap-4 border-b border-zoom-border bg-white px-5 text-sm sm:px-10 lg:pl-[54px]">
+        <Link href="/" aria-label="Zoom home" className="shrink-0">
+          <Image src="/zoom-reference/logo-zoom@2x.png" alt="Zoom" width={110} height={32} className="h-auto w-[85px] sm:w-[110px]" priority />
         </Link>
-        <p className="text-sm text-[#747487]">
-          {isSignup ? "Already have an account?" : "New to Zoom?"}{" "}
-          <Link
-            href={isSignup ? "/login" : "/signup"}
-            className="font-semibold text-[#0b5cff] hover:underline"
-          >
-            {isSignup ? "Sign In" : "Sign Up Free"}
-          </Link>
-        </p>
+        <nav aria-label="Account" className="flex items-center gap-4 whitespace-nowrap sm:gap-6">
+          <span><span className="hidden sm:inline">{isSignup ? "Already have an account? " : "New to Zoom? "}</span><Link href={isSignup ? "/login" : "/signup"} className="text-zoom-blue hover:underline">{isSignup ? "Sign In" : "Sign Up Free"}</Link></span>
+          <Link href="" className="text-zoom-blue hover:underline">Support</Link>
+          <details className="relative hidden text-zoom-blue sm:block">
+            <summary className="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">English <ChevronDown size={14} aria-hidden /></summary>
+            <div className="absolute right-0 top-full z-10 mt-2 grid min-w-36 gap-3 rounded-lg border border-zoom-border bg-white p-4 text-zoom-dark">
+              <Link href="" className="hover:underline">English</Link>
+              <Link href="" className="hover:underline">Español</Link>
+              <Link href="" className="hover:underline">Français</Link>
+            </div>
+          </details>
+        </nav>
       </header>
 
-      <div className="flex flex-1 items-start justify-center px-4 pb-16 pt-6 sm:pt-10">
-        <div className="w-full max-w-[400px]">
-          <h1 className="text-center text-[32px] font-semibold tracking-tight text-[#232333]">
-            {isSignup ? "Create your account" : "Sign In"}
-          </h1>
+      <main className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[38.55%_minmax(0,1fr)]">
+        <aside className="zoom-auth-side relative hidden lg:block" aria-label={isSignup ? "Zoom Basic plan" : "Zoomtopia"}>
+          {isSignup ? (
+            <div className={`px-8 ${birthStep ? "pt-6" : "pt-8"}`}>
+              <Image src={`/zoom-reference/auth/${birthStep ? "signup-birth" : "signup-email"}.png`} width={346} height={258} alt="" className={`mx-auto w-full max-w-[346px] object-contain ${birthStep ? "h-[242px]" : "h-[258px]"}`} priority />
+              <section className="zoom-auth-benefits mt-8 rounded-[20px] bg-white px-6 py-8">
+                <h2 className="mb-6 text-2xl font-semibold tracking-tight">Create your free Basic account</h2>
+                <ul className="space-y-4 text-sm leading-tight">
+                  {benefits.map(benefit => <li key={benefit} className="flex items-center gap-3"><span className="zoom-auth-check grid size-[18px] shrink-0 place-items-center rounded-full text-white"><Check size={12} strokeWidth={2.5} aria-hidden /></span>{benefit}</li>)}
+                </ul>
+              </section>
+            </div>
+          ) : (
+            <Link href="" aria-label="Watch Zoomtopia on demand" className="absolute right-[-78px] top-1/2 z-10 w-[430px] max-w-[calc(100%+46px)] -translate-y-1/2">
+              <Image src="/zoom-reference/auth/signin-promo.png" alt="Watch the Zoomtopia 2026 product announcements on demand" width={1006} height={708} className="h-auto w-full" priority />
+            </Link>
+          )}
+        </aside>
 
-          <form onSubmit={handleSubmit} className="mt-8 flex flex-col gap-4">
-            {isSignup && (
-              <label className="flex flex-col gap-1.5 text-sm font-medium text-[#232333]">
-                Name
-                <input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
-                  placeholder="Your name"
-                  className={inputClass}
-                />
+        <div className={`flex min-w-0 flex-col items-center px-5 pb-7 ${birthStep ? "justify-center py-12" : isSignup ? "pt-14" : "pt-10"}`}>
+          <h1 className="text-center text-[34px] font-semibold leading-tight tracking-tight">{title}</h1>
+          {birthStep && <p className="mt-10 text-center text-sm">Enter your birth year to get started. This information stays on this screen.</p>}
+          <form method="post" onSubmit={handleSubmit} className={`flex w-full flex-col gap-4 ${isSignup ? "max-w-[346px]" : "max-w-[360px]"} ${birthStep ? "mt-7" : "mt-8"}`}>
+            {step === "birth-year" && (
+              <label className="zoom-auth-field">
+                <span>Birth year</span>
+                <input autoFocus autoComplete="off" inputMode="numeric" maxLength={4} pattern="[0-9]{4}" value={birthYear} required onChange={event => setBirthYear(event.target.value.replace(/[^0-9]/g, ""))} />
               </label>
             )}
-            <label className="flex flex-col gap-1.5 text-sm font-medium text-[#232333]">
-              Email address
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                placeholder="Email address"
-                className={inputClass}
-              />
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm font-medium text-[#232333]">
-              Password
-              <span className="relative">
-                <input
-                  type={showPassword ? "text" : "password"}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  minLength={isSignup ? 8 : undefined}
-                  placeholder="Password"
-                  className={`${inputClass} pr-16`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((show) => !show)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-sm font-medium text-[#747487] hover:text-[#0b5cff]"
-                >
-                  {showPassword ? "Hide" : "Show"}
-                </button>
-              </span>
-            </label>
-
-            {!isSignup && (
-              <div className="flex items-center justify-between text-sm">
-                <label className="flex items-center gap-2 text-[#44445a]">
-                  <input type="checkbox" defaultChecked className="h-4 w-4 accent-[#0b5cff]" />
-                  Keep me signed in
+            {step === "email" && (
+              <label className="zoom-auth-field">
+                <span>{isSignup ? "Email address" : "Enter email, Zoom Mail or phone number"}</span>
+                <input autoFocus type="email" value={email} autoComplete={isSignup ? "email" : "username"} maxLength={255} required onChange={event => setEmail(event.target.value)} />
+              </label>
+            )}
+            {step === "credentials" && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span className="min-w-0 break-all">{email}</span>
+                  <button type="button" onClick={changeEmail} className="text-zoom-blue hover:underline">Edit email</button>
+                </div>
+                {isSignup && <label className="zoom-auth-field"><span>Full name</span><input autoFocus autoComplete="name" maxLength={120} value={name} required onChange={event => setName(event.target.value)} /></label>}
+                <label className="zoom-auth-field">
+                  <span>Password</span>
+                  <input autoFocus={!isSignup} type={showPassword ? "text" : "password"} autoComplete={isSignup ? "new-password" : "current-password"} maxLength={128} minLength={isSignup ? 8 : undefined} value={password} required onChange={event => setPassword(event.target.value)} className="pr-16" />
+                  <button type="button" onClick={() => setShowPassword(show => !show)} className="absolute bottom-2.5 right-3 text-sm text-zoom-grey hover:text-zoom-blue">{showPassword ? "Hide" : "Show"}</button>
                 </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setError("Password reset is not wired up in this clone — use the demo login below.")
-                  }
-                  className="font-medium text-[#0b5cff] hover:underline"
-                >
-                  Forgot password?
-                </button>
-              </div>
+              </>
             )}
-
-            {error && (
-              <p className="rounded-[10px] bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</p>
-            )}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="mt-1 h-12 rounded-[10px] bg-[#0b5cff] text-base font-semibold text-white transition hover:bg-[#0a4fe0] disabled:opacity-60"
-            >
-              {submitting ? "Please wait…" : isSignup ? "Create account" : "Sign In"}
+            {error && <p role="alert" className="rounded-lg bg-red-50 p-2.5 text-sm text-red-700">{error}</p>}
+            <button type="submit" disabled={submitting || loading || (birthStep ? !validYear : isSignup && step === "email" && !email.trim())} className="zoom-auth-submit h-10 rounded-xl text-sm font-medium text-white">
+              {submitting ? "Please wait…" : step === "credentials" ? isSignup ? "Create account" : "Sign in" : isSignup ? "Continue" : "Next"}
             </button>
+            {isSignup && step === "email" && <p className="text-sm leading-snug text-zoom-grey">By continuing, you agree to <Link href={privacy} className="text-zoom-blue hover:underline">Zoom’s Privacy Statement</Link> and <Link href={terms} className="text-zoom-blue hover:underline">Terms of Service</Link>.</p>}
           </form>
 
-          <div className="mt-7 flex items-center gap-3 text-sm text-[#747487]">
-            <span className="h-px flex-1 bg-[#e6e6eb]" />
-            or sign in with
-            <span className="h-px flex-1 bg-[#e6e6eb]" />
-          </div>
-          <div className="mt-5 flex items-center justify-center gap-3">
-            {SOCIAL.map((provider) => (
-              <button
-                key={provider.label}
-                type="button"
-                title={`${provider.label} sign-in is a placeholder in this clone`}
-                aria-label={`Sign in with ${provider.label} (placeholder)`}
-                onClick={() =>
-                  setError(
-                    `${provider.label} sign-in is a placeholder here — use email or the demo login.`,
-                  )
-                }
-                className="flex h-12 w-12 items-center justify-center rounded-full border border-[#e6e6eb] text-[15px] font-bold text-[#44445a] transition hover:border-[#0b5cff] hover:text-[#0b5cff]"
-              >
-                {provider.mark || (
-                  <svg viewBox="0 0 24 24" className="h-5 w-5 fill-current" aria-hidden>
-                    <path d="M12.15 3.5c-.72.94-1.92 1.66-3.04 1.58-.13 1.16.44 2.4 1.13 3.18.74.83 1.95 1.44 3.02 1.4.1-1.1-.39-2.38-1.1-3.17-.7-.8-1.83-1.4-2.9-1.37.93-.08 2.06-.78 2.89-1.62Zm4.02 2.9c-1.62-.1-3 .96-3.78.96-.77 0-1.97-.93-3.25-.91-1.67.03-3.21.97-4.07 2.47-1.74 3.01-.44 7.47 1.25 9.92.83 1.2 1.81 2.54 3.1 2.49 1.25-.05 1.72-.8 3.23-.8s1.94.8 3.26.78c1.35-.02 2.2-1.22 3.02-2.42.95-1.39 1.34-2.74 1.37-2.81-.03-.01-2.62-1-2.65-3.99-.03-2.5 2.04-3.69 2.14-3.74-1.18-1.72-3-1.91-3.62-1.95Z" />
-                  </svg>
-                )}
-              </button>
-            ))}
-          </div>
-
-          <p className="mt-8 rounded-[10px] bg-[#f7f7fa] px-4 py-3 text-center text-sm text-[#747487]">
-            Demo login: <span className="font-semibold text-[#232333]">demo@zoomclone.app</span> /{" "}
-            <span className="font-semibold text-[#232333]">Demo@1234</span>
-          </p>
+          {step === "email" && (
+            <div className={`w-full max-w-[376px] ${isSignup ? "mt-10" : "mt-7"}`}>
+              <p className="flex items-center gap-3 whitespace-nowrap text-sm text-zoom-grey before:h-px before:flex-1 before:bg-zoom-border after:h-px after:flex-1 after:bg-zoom-border">{isSignup ? "Or sign up with" : "Or sign in with"}</p>
+              <ul aria-label="Account providers" className="mt-6 grid grid-cols-5 gap-1">
+                {providers.map(provider => <li key={provider} className="flex flex-col items-center gap-2 text-center text-xs text-zoom-grey sm:text-sm">
+                  <button type="button" disabled title={`${provider} is unavailable in the assessment app`} aria-label={provider} className="grid size-12 place-items-center rounded-2xl border border-zoom-border bg-white">
+                    {provider === "SSO" ? <KeyRound size={18} className="text-black" aria-hidden /> : <Image src={`/zoom-reference/auth/${provider.toLowerCase()}.svg`} alt="" width={18} height={18} />}
+                  </button>
+                  {provider}
+                </li>)}
+              </ul>
+            </div>
+          )}
+          {!birthStep && (
+            <div className="mt-10 w-full max-w-[360px] text-center text-sm leading-snug text-zoom-grey">
+              {!isSignup && <><Link href="" className="text-zoom-blue hover:underline">Forgot email?</Link><nav aria-label="Help and legal" className="mb-4 mt-8 flex flex-wrap justify-center gap-4 text-zoom-blue"><Link href="">Help</Link><Link href={terms}>Terms</Link><Link href={privacy}>Privacy</Link></nav></>}
+              <p>Assessment project · <Link href="/dashboard" className="text-zoom-blue hover:underline">Open demo</Link></p>
+            </div>
+          )}
         </div>
-      </div>
-
-      <footer className="border-t border-[#e6e6eb] px-6 py-4 text-center text-xs text-[#747487]">
-        Unofficial Zoom clone built for an educational assignment. Not affiliated with or endorsed by Zoom Video Communications, Inc. This is not the real Zoom website.
-      </footer>
-    </main>
+      </main>
+    </div>
   );
 }

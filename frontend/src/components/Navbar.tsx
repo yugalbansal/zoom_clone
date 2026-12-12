@@ -1,164 +1,149 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/LocalLink";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { ChevronDown, Search, Settings } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BookOpen, ChevronDown, ChevronRight, Contact, CreditCard, Download, FileText, Home, LayoutGrid, MessageSquare, PanelTop, Phone, Search, Settings, UserRound, Video } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 
-/**
- * Zoom web portal top bar: wordmark, search, Schedule / Join / Host
- * actions and the profile menu. Action callbacks are supplied by the
- * dashboard, which owns the modals and instant-meeting creation.
- */
+export type HostMode = "video-off" | "video-on" | "screen-share";
+type PortalMenu = "host" | "web-app" | "profile";
 
-interface NavbarProps {
+const hostOptions: { label: string; mode: HostMode }[] = [
+  { label: "With Video Off", mode: "video-off" },
+  { label: "With Video On", mode: "video-on" },
+  { label: "Screen Share Only", mode: "screen-share" },
+];
+
+const webAppLinks = [
+  { label: "Home", href: "/dashboard", icon: Home },
+  { label: "Chat", href: "", icon: MessageSquare },
+  { label: "Phone", href: "", icon: Phone },
+  { label: "Meetings", href: "/dashboard#upcoming", icon: Video },
+  { label: "Hub", href: "", icon: LayoutGrid, badge: "NEW" },
+  { label: "Canvas", href: "", icon: FileText },
+  { label: "Contacts", href: "", icon: Contact },
+  { label: "Whiteboards", href: "", icon: PanelTop },
+];
+
+const row = "flex min-h-9 w-full items-center gap-2 whitespace-nowrap rounded-md px-3 text-left text-sm font-normal hover:bg-blue-50 focus-visible:bg-blue-50 disabled:opacity-50";
+const panel = "absolute right-0 top-full mt-2 rounded-lg border border-zoom-border bg-white py-1 text-zoom-dark shadow-lg";
+
+export default function Navbar({ onSettings, onSchedule, onHost, compact = false }: {
+  onSettings?: () => void;
   onSchedule?: () => void;
-  onJoin?: () => void;
-  onHost?: () => void;
-}
-
-function initials(name: string): string {
-  return name
-    .split(" ")
-    .map((part) => part[0])
-    .slice(0, 2)
-    .join("")
-    .toUpperCase();
-}
-
-export default function Navbar({ onSchedule, onJoin, onHost }: NavbarProps) {
+  onHost?: (mode: HostMode) => void;
+  compact?: boolean;
+}) {
   const { user, logout } = useAuth();
   const router = useRouter();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState<PortalMenu | null>(null);
+  const [error, setError] = useState("");
+  const menus = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const initials = user?.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase();
 
-  async function handleLogout() {
-    setMenuOpen(false);
-    await logout();
-    router.push("/");
+  useEffect(() => {
+    if (!open) return;
+    function handlePointer(event: PointerEvent) {
+      if (event.target instanceof Node && !menus.current?.contains(event.target)) setOpen(null);
+    }
+    function handleKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setOpen(null);
+      trigger.current?.focus();
+    }
+    document.addEventListener("pointerdown", handlePointer);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointer);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [open]);
+
+  function toggle(menu: PortalMenu, button: HTMLButtonElement) {
+    trigger.current = button;
+    setOpen(previous => previous === menu ? null : menu);
+    setError("");
   }
 
+  function host(mode: HostMode) {
+    setOpen(null);
+    if (onHost) onHost(mode);
+    else router.push(`/dashboard?host=${mode}`);
+  }
+
+  async function handleLogout() {
+    try {
+      await logout();
+      setOpen(null);
+      router.push("/");
+    } catch {
+      setError("Could not sign out. Try again.");
+    }
+  }
+
+  const avatar = <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-blue-100 text-xs font-bold text-blue-800" aria-hidden>{initials}</span>;
+
   return (
-    <header className="sticky top-0 z-40 border-b border-[#e6e6eb] bg-white">
-      <div className="flex h-16 items-center gap-4 px-4 sm:px-6">
-        <Link
-          href="/dashboard"
-          className="shrink-0 text-[32px] font-black lowercase leading-none tracking-[-0.045em] text-[#0b5cff]"
-        >
-          zoom
+    <header className="sticky top-0 z-40 bg-white">
+      {!compact && <nav aria-label="Support and sales" className="zoom-portal-utility hidden min-h-10 items-center justify-end gap-5 px-6 text-sm text-white md:flex">
+        <Link href="" className="inline-flex items-center gap-1.5"><Search size={18} aria-hidden /> Search</Link>
+        <Link href="">Support</Link><Link href="">0008000503335</Link>
+        <Link href="">Contact Sales</Link><Link href="">Request a Demo</Link>
+      </nav>}
+      <div className="flex h-16 items-center gap-4 border-b border-zoom-border px-4 sm:px-6">
+        <Link href="/" aria-label="Zoom home" className="shrink-0">
+          <Image src="/zoom-reference/logo-zoom@2x.png" alt="Zoom" width={108} height={32} className="h-auto w-[86px] sm:w-[108px]" />
         </Link>
-
-        <form
-          className="ml-4 hidden lg:block"
-          onSubmit={(event) => {
-            event.preventDefault();
-            document
-              .getElementById("upcoming")
-              ?.scrollIntoView({ behavior: "smooth" });
-          }}
-        >
-          <label className="flex w-72 items-center gap-2 rounded-full bg-[#f0f0f5] px-4 py-2 text-sm text-[#747487] focus-within:ring-2 focus-within:ring-blue-200">
-            <Search className="h-4 w-4 shrink-0" />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search"
-              aria-label="Search meetings"
-              className="w-full bg-transparent text-[#232333] outline-none placeholder:text-[#747487]"
-            />
-          </label>
-        </form>
-
-        <div className="ml-auto flex items-center gap-1.5 sm:gap-2.5">
-          <button
-            type="button"
-            onClick={onSchedule}
-            className="hidden rounded-full px-3.5 py-2 text-sm font-semibold text-[#0b5cff] hover:bg-blue-50 md:block"
-          >
-            Schedule a Meeting
-          </button>
-          <button
-            type="button"
-            onClick={onJoin}
-            className="hidden rounded-full border border-[#0b5cff] px-4 py-[7px] text-sm font-semibold text-[#0b5cff] hover:bg-blue-50 sm:block"
-          >
-            Join
-          </button>
-          <button
-            type="button"
-            onClick={onHost}
-            className="rounded-full bg-[#0b5cff] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0a4fe0]"
-          >
-            Host a Meeting
-          </button>
-          <button
-            type="button"
-            aria-label="Settings"
-            title="Settings (placeholder)"
-            className="hidden rounded-full p-2 text-[#747487] hover:bg-[#f7f7fa] sm:block"
-          >
-            <Settings className="h-5 w-5" />
-          </button>
-          {user && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setMenuOpen((open) => !open)}
-                className="flex items-center gap-1 rounded-full py-1 pl-1 pr-1.5 hover:bg-[#f7f7fa]"
-                aria-label="Profile menu"
-              >
-                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#0b5cff] text-sm font-semibold text-white">
-                  {initials(user.name)}
-                </span>
-                <ChevronDown className="h-4 w-4 text-[#747487]" />
-              </button>
-              {menuOpen && (
-                <div className="absolute right-0 mt-2 w-72 overflow-hidden rounded-xl border border-[#e6e6eb] bg-white shadow-xl">
-                  <div className="flex items-center gap-3 px-4 py-3.5">
-                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#0b5cff] font-semibold text-white">
-                      {initials(user.name)}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block truncate font-semibold">{user.name}</span>
-                      <span className="block truncate text-sm text-[#747487]">{user.email}</span>
-                    </span>
-                  </div>
-                  {user.is_demo && (
-                    <p className="mx-4 mb-3 rounded-md bg-[#f7f7fa] px-2.5 py-1.5 text-xs text-[#747487]">
-                      Demo account — sign in to use your own meetings.
-                    </p>
-                  )}
-                  <div className="flex flex-col border-t border-[#e6e6eb] py-1.5 text-sm">
-                    {[
-                      ["Profile", "/dashboard"],
-                      ["Settings", "/dashboard"],
-                      ["Sign in", "/login"],
-                      ["Create account", "/signup"],
-                    ].map(([label, href]) => (
-                      <Link
-                        key={label}
-                        href={href}
-                        onClick={() => setMenuOpen(false)}
-                        className="px-4 py-2 hover:bg-[#f7f7fa]"
-                      >
-                        {label}
-                      </Link>
-                    ))}
-                    {!user.is_demo && (
-                      <button
-                        type="button"
-                        onClick={handleLogout}
-                        className="px-4 py-2 text-left hover:bg-[#f7f7fa]"
-                      >
-                        Sign out
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+        {!compact && <nav aria-label="Products" className="zoom-portal-navigation ml-4 hidden items-center gap-9 text-base lg:flex">
+          <Link href="">Products</Link><Link href="">Solutions</Link><Link href="">Resources</Link><Link href="">Plans &amp; Pricing</Link>
+        </nav>}
+        <div ref={menus} className="zoom-portal-navigation ml-auto flex items-center gap-3 text-sm font-semibold sm:gap-6 sm:text-base">
+          {compact && <Link href="" className="hidden sm:block">Support</Link>}
+          {onSchedule ? <button type="button" onClick={() => { setOpen(null); onSchedule(); }} className="hidden sm:block">Schedule</button> : <Link href="/dashboard?schedule=1" className="hidden sm:block">Schedule</Link>}
+          <Link href="/join" className="hidden min-[360px]:block" onClick={() => setOpen(null)}>Join</Link>
+          <div className="relative">
+            <button type="button" aria-expanded={open === "host"} aria-controls="portal-host-menu" onClick={event => toggle("host", event.currentTarget)} className="flex items-center gap-1 hover:text-zoom-blue">
+              Host <ChevronDown size={13} className={open === "host" ? "rotate-180" : ""} aria-hidden />
+            </button>
+            {open === "host" && <div id="portal-host-menu" className={`${panel} w-[168px]`}>
+              {hostOptions.map(({ label, mode }) => <button key={mode} type="button" disabled={!user} onClick={() => host(mode)} className={`${row} px-5`}>{label}</button>)}
+            </div>}
+          </div>
+          <div className="relative">
+            <button type="button" aria-expanded={open === "web-app"} aria-controls="portal-web-app-menu" onClick={event => toggle("web-app", event.currentTarget)} className={`flex items-center gap-1 whitespace-nowrap hover:text-zoom-blue ${open === "web-app" ? "text-zoom-blue underline underline-offset-4" : ""}`}>
+              Web App <ChevronDown size={13} className={open === "web-app" ? "rotate-180" : ""} aria-hidden />
+            </button>
+            {open === "web-app" && <nav id="portal-web-app-menu" aria-label="Web App" className={`${panel} w-40`}>
+              {webAppLinks.map(({ label, href, icon: Icon, badge }) => <Link key={label} href={href} onClick={() => setOpen(null)} className={row}><Icon size={15} aria-hidden />{label}{badge && <span className="ml-auto rounded-full border border-blue-200 bg-blue-50 px-1.5 text-[10px] font-semibold text-blue-800">{badge}</span>}</Link>)}
+            </nav>}
+          </div>
+          {user && <div className="relative">
+            <button type="button" aria-label="Profile menu" aria-expanded={open === "profile"} aria-controls="portal-profile-menu" onClick={event => toggle("profile", event.currentTarget)} className="block rounded-xl">{avatar}</button>
+            {open === "profile" && <div id="portal-profile-menu" className={`${panel} w-[268px] max-w-[calc(100vw-24px)] p-3 text-sm font-normal`}>
+              <div className="mx-2 flex items-center gap-2 border-b border-zoom-border pb-3 pt-2">
+                {avatar}<div className="min-w-0"><p className="truncate">{user.name}</p><p className="mt-0.5 truncate text-xs text-zoom-grey">{user.is_demo ? "Demo workspace" : user.email}</p></div>
+              </div>
+              <div className="mx-2 border-b border-zoom-border py-2">
+                <Link href="/dashboard#profile" onClick={() => setOpen(null)} className={`${row} px-0`}><UserRound size={15} aria-hidden /> Profile</Link>
+                {onSettings ? <button type="button" onClick={() => { setOpen(null); onSettings(); }} className={`${row} px-0`}><Settings size={15} aria-hidden /> Settings</button> : <Link href="/dashboard?settings=1" onClick={() => setOpen(null)} className={`${row} px-0`}><Settings size={15} aria-hidden /> Settings</Link>}
+                <Link href="" className={`${row} px-0`}><CreditCard size={15} aria-hidden /> Plans and billing</Link>
+                <Link href="" className={`${row} px-0`}><BookOpen size={15} aria-hidden /> Help <ChevronRight size={15} className="ml-auto" aria-hidden /></Link>
+              </div>
+              <div className="px-2 py-2">
+                <Link href="/login" onClick={() => setOpen(null)} className={`${row} px-0`}>Add account</Link>
+                <button type="button" onClick={handleLogout} className={`${row} px-0`}>Sign out</button>
+                {error && <p role="alert" className="text-xs text-red-700">{error}</p>}
+              </div>
+              <div className="rounded-xl border border-blue-200 bg-slate-50 p-4">
+                <p className="font-semibold">Get more from Zoom</p><p className="mt-1 text-xs">Upgrade to Zoom Workplace Pro for unlimited meetings and more</p>
+                <Link href="" className="zoom-portal-blue mt-2 inline-block rounded-full px-3 py-1 text-xs text-white hover:brightness-95">Upgrade now</Link>
+              </div>
+              <Link href="" className="flex items-center justify-center gap-1 pb-2 pt-3 text-zoom-blue hover:underline"><Download size={14} aria-hidden /> Download the Zoom app</Link>
+            </div>}
+          </div>}
         </div>
       </div>
     </header>

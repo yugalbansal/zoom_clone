@@ -1,0 +1,255 @@
+[
+  {
+    "title": "Products",
+    "links": [
+      {
+        "label": "Zoom Workplace",
+        "href": ""
+      },
+      {
+        "label": "Meetings",
+        "href": "/dashboard"
+      },
+      {
+        "label": "Phone",
+        "href": ""
+      },
+      {
+        "label": "AI Receptionist",
+        "href": ""
+      },
+      {
+        "label": "Chat",
+        "href": ""
+      },
+      {
+        "label": "Spaces",
+        "href": ""
+      },
+      {
+        "label": "Whiteboard",
+        "href": ""
+      },
+      {
+        "label": "Scheduler",
+        "href": ""
+      },
+      {
+        "label": "Contact Center",
+        "href": ""
+      },
+      {
+        "label": "Virtual Agent",
+        "href": ""
+      },
+      {
+        "label": "Webinars & Events",
+        "href": ""
+      },
+      {
+        "label": "Revenue Accelerator",
+        "href": ""
+      },
+      {
+        "label": "ZoomMate",
+        "href": ""
+      },
+      {
+        "label": "My Notes",
+        "href": ""
+      },
+      {
+        "label": "Zoom AI Services",
+        "href": ""
+      },
+      {
+        "label": "AI Productivity",
+        "href": ""
+      },
+      {
+        "label": "Developer Platform",
+        "href": ""
+      }
+    ]
+  },
+  {
+    "title": "About",
+    "links": [
+      {
+        "label": "Zoom Blog",
+        "href": ""
+      },
+      {
+        "label": "Customers",
+        "href": ""
+      },
+      {
+        "label": "Our Team",
+        "href": ""
+      },
+      {
+        "label": "Careers",
+        "href": ""
+      },
+      {
+        "label": "Integrations",
+        "href": ""
+      },
+      {
+        "label": "Analyst Coverage",
+        "href": ""
+      },
+      {
+        "label": "Partners",
+        "href": ""
+      },
+      {
+        "label": "Investors",
+        "href": ""
+      },
+      {
+        "label": "Press",
+        "href": ""
+      },
+      {
+        "label": "Sustainability & ESG",
+        "href": ""
+      },
+      {
+        "label": "Zoom Cares",
+        "href": ""
+      },
+      {
+        "label": "Media Kit",
+        "href": ""
+      },
+      {
+        "label": "AI Research",
+        "href": ""
+      },
+      {
+        "label": "Zoom Ventures",
+        "href": ""
+      }
+    ]
+  },
+  {
+    "title": "Download",
+    "links": [
+      {
+        "label": "Zoom Workplace App",
+        "href": ""
+      },
+      {
+        "label": "Zoom Rooms App",
+        "href": ""
+      },
+      {
+        "label": "Zoom Rooms Controller",
+        "href": ""
+      },
+      {
+        "label": "Browser Extension",
+        "href": ""
+      },
+      {
+        "label": "Outlook Plug-in",
+        "href": ""
+      },
+      {
+        "label": "iPhone/iPad App",
+        "href": ""
+      },
+      {
+        "label": "Android App",
+        "href": ""
+      },
+      {
+        "label": "Zoom Virtual Backgrounds",
+        "href": ""
+      }
+    ]
+  },
+  {
+    "title": "Sales",
+    "links": [
+      {
+        "label": "+1.888.799.9666 Click to call",
+        "href": ""
+      },
+      {
+        "label": "Contact Sales",
+        "href": ""
+      },
+      {
+        "label": "Plans & Pricing",
+        "href": ""
+      },
+      {
+        "label": "Request a Demo",
+        "href": ""
+      },
+      {
+        "label": "Upcoming Webinars",
+        "href": ""
+      },
+      {
+        "label": "Zoom Experience Center",
+        "href": ""
+      },
+      {
+        "label": "Zoom for Startups",
+        "href": ""
+      }
+    ]
+  },
+  {
+    "title": "Support",
+    "links": [
+      {
+        "label": "Test Zoom",
+        "href": ""
+      },
+      {
+        "label": "Account",
+        "href": ""
+      },
+      {
+        "label": "Support Center",
+        "href": ""
+      },
+      {
+        "label": "Learning Center",
+        "href": ""
+      },
+      {
+        "label": "Zoom Community",
+        "href": ""
+      },
+      {
+        "label": "Technical Content Library",
+        "href": ""
+      },
+      {
+        "label": "Feedback",
+        "href": ""
+      },
+      {
+        "label": "Contact Us",
+        "href": ""
+      },
+      {
+        "label": "Accessibility",
+        "href": ""
+      },
+      {
+        "label": "Developer Support",
+        "href": ""
+      },
+      {
+        "label": "Privacy, Security, Legal Policies, and Modern Slavery Act Transparency Statement",
+        "href": ""
+      }
+    ]
+  }
+]

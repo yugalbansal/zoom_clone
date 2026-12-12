@@ -25,7 +25,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new ApiError(response.status, body?.detail ?? "Something went wrong");
+    const detail = body?.detail;
+    const message = typeof detail === "string" ? detail : detail?.[0]?.msg;
+    throw new ApiError(response.status, typeof message === "string" ? message : "Something went wrong");
   }
   return response.json() as Promise<T>;
 }
@@ -65,8 +67,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ display_name: displayName }),
     }),
+  joinFromInvite: (code: string, displayName: string) =>
+    request<Meeting>(`/api/meetings/${code}/invite-join`, {
+      method: "POST",
+      body: JSON.stringify({ display_name: displayName }),
+    }),
   leaveMeeting: (code: string) =>
     request<Meeting>(`/api/meetings/${code}/leave`, { method: "POST" }),
+  endMeeting: (code: string) =>
+    request<Meeting>(`/api/meetings/${code}/end`, { method: "POST" }),
   participants: (code: string) =>
     request<Participant[]>(`/api/meetings/${code}/participants`),
 };

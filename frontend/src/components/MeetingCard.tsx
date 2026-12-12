@@ -9,34 +9,40 @@ import type { Meeting } from "@/lib/types";
 interface MeetingCardProps {
   meeting: Meeting;
   showStart: boolean;
+  compact?: boolean;
 }
 
-export default function MeetingCard({ meeting, showStart }: MeetingCardProps) {
+export default function MeetingCard({ meeting, showStart, compact = false }: MeetingCardProps) {
   return (
-    <article className="flex flex-col gap-3 px-5 py-4 transition hover:bg-[#f7f7fa] sm:flex-row sm:items-center">
+    <article className={`grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2 py-4 transition hover:bg-zoom-light ${compact ? "px-0" : "px-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center"}`}>
       <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-blue-50 text-zoom-blue">
         <Video className="h-5 w-5" />
       </div>
       <div className="min-w-0 flex-1">
-        <h3 className="truncate font-semibold">{meeting.title}</h3>
+        <h3 className="break-words font-semibold">{meeting.title}</h3>
         <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sm text-zoom-grey">
           <span>{formatDateTime(meeting.start_time)}</span>
           <span className="inline-flex items-center gap-1">
             <Clock className="h-3.5 w-3.5" />
             {meeting.duration_minutes} min
           </span>
-          <span>Meeting ID: {meeting.formatted_code}</span>
+          <span className="whitespace-nowrap">Meeting ID: {meeting.formatted_code}</span>
           {!meeting.is_host && <span>Host: {meeting.host_name}</span>}
         </p>
         {meeting.description && (
           <p className="mt-1 line-clamp-2 text-sm text-zoom-grey">{meeting.description}</p>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className={`flex flex-wrap items-center gap-2 ${compact ? "col-start-2" : "col-start-2 sm:col-start-3"}`}>
         <CopyInviteButton meetingCode={meeting.meeting_code} />
         {showStart && (
           <Link
-            href={`/meeting/${meeting.meeting_code}`}
+            href={meeting.is_host ? `/meeting/${meeting.meeting_code}` : `/join?code=${meeting.meeting_code}`}
+            onClick={() => {
+              if (meeting.is_host) {
+                sessionStorage.setItem(`meeting-entry:${meeting.meeting_code}`, JSON.stringify({ name: meeting.host_name }));
+              }
+            }}
             className="rounded-full bg-zoom-blue px-5 py-1.5 text-sm font-semibold text-white hover:bg-[#0a4fe0]"
           >
             {meeting.is_host ? "Start" : "Join"}

@@ -42,6 +42,7 @@ interface UseWebRtcOptions {
   onChat: (message: ChatMessage) => void;
   onMuteAll: (fromName: string) => void;
   onRemoved: (message: string) => void;
+  onMeetingEnded: () => void;
   onError: (message: string) => void;
 }
 
@@ -73,6 +74,7 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
 
   const socketRef = useRef<WebSocket | null>(null);
+  const videoSenders = useRef(new WeakMap<RTCPeerConnection, RTCRtpSender>());
   const connectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
@@ -116,29 +118,27 @@ export function useWebRtc(options: UseWebRtcOptions) {
     });
   }, []);
 
-  const addLocalTracks = useCallback((connection: RTCPeerConnection) => {
+  const updateVideoSender = useCallback((connection: RTCPeerConnection) => {
     const stream = localStreamRef.current;
-    if (!stream) return;
-    const sentTrackIds = new Set(
-      connection.getSenders().map((sender) => sender.track?.id).filter(Boolean),
-    );
-    stream.getTracks().forEach((track) => {
-      if (!sentTrackIds.has(track.id)) connection.addTrack(track, stream);
-    });
-    // If screen sharing started before this peer arrived, send the screen
-    // instead of the camera from the beginning.
-    const screenTrack = screenTrackRef.current;
-    if (screenTrack) {
-      const videoSender = connection
-        .getSenders()
-        .find((sender) => sender.track?.kind === "video");
-      if (videoSender) {
-        void videoSender.replaceTrack(screenTrack);
-      } else {
-        connection.addTrack(screenTrack, new MediaStream([screenTrack]));
-      }
+    const track = screenTrackRef.current ?? stream?.getVideoTracks()[0] ?? null;
+    const sender = videoSenders.current.get(connection);
+    if (sender) {
+      if (sender.track !== track) void sender.replaceTrack(track);
+    } else if (track) {
+      videoSenders.current.set(connection, connection.addTrack(track, stream ?? new MediaStream([track])));
     }
   }, []);
+
+  const addLocalTracks = useCallback((connection: RTCPeerConnection) => {
+    const stream = localStreamRef.current;
+    if (stream) {
+      const sentTrackIds = new Set(connection.getSenders().map(sender => sender.track?.id));
+      stream.getAudioTracks().forEach(track => {
+        if (!sentTrackIds.has(track.id)) connection.addTrack(track, stream);
+      });
+    }
+    updateVideoSender(connection);
+  }, [updateVideoSender]);
 
   const negotiate = useCallback(
     async (peerId: string, connection: RTCPeerConnection) => {
@@ -166,8 +166,11 @@ export function useWebRtc(options: UseWebRtcOptions) {
         }
       };
       connection.ontrack = (event) => {
-        const stream = event.streams[0] ?? new MediaStream([event.track]);
-        setRemoteStreams((current) => ({ ...current, [peerId]: stream }));
+        setRemoteStreams(current => {
+          const tracks = current[peerId]?.getTracks() ?? [];
+          if (tracks.some(track => track.id === event.track.id)) return current;
+          return { ...current, [peerId]: new MediaStream([...tracks, event.track]) };
+        });
       };
       addLocalTracks(connection);
       return connection;
@@ -295,6 +298,10 @@ export function useWebRtc(options: UseWebRtcOptions) {
           intentionalCloseRef.current = true;
           callbacks.onRemoved(message.message as string);
           break;
+        case "meeting-ended":
+          intentionalCloseRef.current = true;
+          callbacks.onMeetingEnded();
+          break;
         case "error":
           callbacks.onError(message.message as string);
           break;
@@ -378,21 +385,13 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const setScreenTrack = useCallback(
     (track: MediaStreamTrack | null) => {
       screenTrackRef.current = track;
-      const cameraTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
       connectionsRef.current.forEach((connection, peerId) => {
-        const videoSender = connection
-          .getSenders()
-          .find((sender) => sender.track?.kind === "video");
-        if (videoSender) {
-          // replaceTrack avoids renegotiation when the kind is unchanged.
-          void videoSender.replaceTrack(track ?? cameraTrack);
-        } else if (track) {
-          connection.addTrack(track, new MediaStream([track]));
-          void negotiate(peerId, connection);
-        }
+        const before = connection.getSenders().length;
+        updateVideoSender(connection);
+        if (connection.getSenders().length > before) void negotiate(peerId, connection);
       });
     },
-    [negotiate],
+    [negotiate, updateVideoSender],
   );
 
   return {

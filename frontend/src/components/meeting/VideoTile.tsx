@@ -29,15 +29,16 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal }: Vi
 
   return (
     <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg bg-[#1a1a1a] ring-1 ring-white/10">
-      {stream && !videoOff ? (
+      {stream && (
         <video
           ref={videoRef}
           autoPlay
           playsInline
           muted={isLocal}
-          className={`h-full w-full object-cover ${isLocal ? "-scale-x-100" : ""}`}
+          className={`absolute inset-0 h-full w-full object-cover ${isLocal ? "-scale-x-100" : ""} ${videoOff ? "opacity-0" : ""}`}
         />
-      ) : (
+      )}
+      {(!stream || videoOff) && (
         <span className="flex h-24 w-24 items-center justify-center rounded-full bg-[#3a3a4a] text-3xl font-semibold text-white">
           {initials || "?"}
         </span>
