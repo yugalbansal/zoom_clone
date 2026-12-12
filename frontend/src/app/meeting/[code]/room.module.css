@@ -1,0 +1,113 @@
+.room {
+  @apply relative flex h-dvh overflow-hidden bg-zoom-room-bg text-white;
+}
+
+.conference {
+  @apply relative flex min-h-0 min-w-0 flex-1 flex-col;
+  container-type: inline-size;
+}
+
+.compactActions {
+  display: none;
+}
+
+.conference .more {
+  bottom: 55px;
+  right: clamp(4px, calc(50% - 421px), 100%);
+  width: min(246px, 100%);
+  @apply bg-black p-2;
+}
+
+@container (max-width: 805px) {
+  .conference :global(.room-toolbar-center) > button:not(:last-child) {
+    display: none;
+  }
+
+  .compactActions {
+    @apply mb-2 grid grid-cols-3 border-b border-zoom-room-divider pb-2;
+  }
+
+  .compactActions button {
+    @apply min-h-12 rounded text-xs hover:bg-zoom-room-hover;
+  }
+
+  .conference .more {
+    right: clamp(4px, calc(50% - 170px), 100%);
+  }
+}
+
+@container (max-width: 355px) {
+  .conference footer button {
+    min-width: 64px;
+  }
+}
+
+.compactActions button {
+  @apply flex flex-col items-center justify-center gap-1;
+}
+
+.compactActions svg {
+  @apply size-4;
+}
+
+.room {
+  font-family: system-ui, "SF Pro", "Segoe UI", "Almaden Sans", Roboto, Ubuntu, Helvetica, Arial, sans-serif;
+}
+
+.stage {
+  @apply absolute inset-0 flex;
+}
+
+.stage main > div:only-child:has(> :only-child) {
+  height: min(100%, 56.25cqw);
+}
+
+.conference > header, .conference > footer {
+  @apply absolute inset-x-0;
+}
+
+.conference > header { top: 0; }
+.conference > footer { bottom: 0; }
+
+.conference[data-idle="true"]:not(:has(:focus-visible)) > :is(header,footer):not(:hover) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.conference:not([data-idle="true"]) .stage [data-tile-name],
+.conference:has(:focus-visible) .stage [data-tile-name] {
+  bottom: max(4px, calc(56px - max(0px, (100dvh - 56.25cqw) / 2)));
+}
+
+.conference > :is(p, div):has(> button):not(.stage) {
+  position: relative;
+  z-index: 9;
+  top: 48px;
+}
+
+.conference [data-room-popover] { max-height: calc(100% - 60px); overflow: auto; }
+.conference [data-room-popover="notes"], .conference [data-room-popover="ai"] {
+  top: 46px;
+  width: min(300px, calc(100% - 12px));
+  right: min(138px, max(6px, 100% - 306px));
+  @apply rounded-lg p-3.5;
+}
+.conference [data-room-popover="ai"] {
+  right: min(106px, max(6px, 100% - 306px));
+  @apply rounded-xl p-4;
+}
+.conference [data-room-popover="notes"] > div:first-child { @apply mx-2 mt-1; }
+.conference [data-room-popover="notes"] p { @apply mx-2 leading-4; }
+.conference [data-room-popover="notes"] label { @apply rounded-none px-4; }
+.conference [data-room-popover="notes"] label:first-of-type { @apply rounded-t-lg; }
+.conference [data-room-popover="notes"] label:last-of-type { @apply rounded-b-lg; }
+.conference [data-room-popover] input[type="checkbox"] { @apply size-4; }
+.conference [data-room-popover="view"] {
+  top: 38px; right: min(56px, max(4px, 100% - 250px)); width: min(244px, 98%);
+  @apply bg-black px-0 py-2;
+}
+.conference [data-room-popover="view"] > div:last-child button {
+  @apply block w-full rounded-none py-1 pl-7 pr-2 text-left text-[13px] leading-4 text-white/80 hover:bg-white/15;
+}
+.conference [data-room-popover="view"] button span { display: inline-block; width: 16px; margin-left: -16px; }
+.conference [data-room-popover="client"] { top: 44px; width: min(330px, 96%); @apply text-[13px]; }

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { MicOff, Send, UserX, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { MessagesSquare, File, Smile, Pencil, Ellipsis, MicOff, Send,  UserX, VideoOff, X } from "lucide-react";
 import type { ChatMessage, RoomParticipant } from "@/lib/types";
 
 interface SidePanelProps {
@@ -9,24 +9,22 @@ interface SidePanelProps {
   participants: RoomParticipant[];
   messages: ChatMessage[];
   onSendMessage: (text: string) => void;
-  /** Host controls are hidden for participants; the server enforces them. */
   isHost: boolean;
   onMuteAll: () => void;
   onRemoveParticipant: (peerId: string) => void;
   onClose: () => void;
+  onInvite: () => void;
+  onMore: () => void;
+  meetingTitle: string;
 }
 
-export default function SidePanel({
-  kind,
-  participants,
-  messages,
-  onSendMessage,
-  isHost,
-  onMuteAll,
-  onRemoveParticipant,
-  onClose,
-}: SidePanelProps) {
+export default function SidePanel({ kind, participants, messages, onSendMessage, isHost, onMuteAll, onRemoveParticipant, onClose, onInvite, onMore, meetingTitle }: SidePanelProps) {
   const [draft, setDraft] = useState("");
+
+  const [tip, setTip] = useState(false);
+  useEffect(() => {
+    if (kind === "chat") setTip(!sessionStorage.getItem("meeting-chat-intro-seen"));
+  }, [kind]);
 
   function send(event: React.FormEvent) {
     event.preventDefault();
@@ -36,107 +34,47 @@ export default function SidePanel({
   }
 
   return (
-    <aside className="flex w-full shrink-0 flex-col bg-white text-zoom-dark sm:w-80">
-      <div className="flex items-center justify-between border-b border-zoom-border px-4 py-3">
-        <h2 className="font-semibold">
-          {kind === "participants" ? `Participants (${participants.length})` : "Meeting chat"}
-        </h2>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close panel"
-          className="rounded-full p-1.5 text-zoom-grey hover:bg-zoom-light"
-        >
-          <X className="h-5 w-5" />
-        </button>
-      </div>
+    <aside className="absolute inset-y-1 right-0 z-30 flex min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-2xl border md:static md:my-1 border-zoom-room-divider bg-zoom-room-panel text-white max-w-[398px] md:w-[398px]">
+      <header className="flex h-[48px] shrink-0 items-center justify-center border-b border-zoom-room-divider px-3">
+        {kind === "chat" && <button aria-label="About meeting group chat" onClick={() => setTip(value => !value)}><MessagesSquare size={15}/></button>}
+        <h2 className="min-w-0 flex-1 truncate text-center text-sm font-semibold">{kind === "participants" ? `Participants (${participants.length})` : meetingTitle}</h2>
+        <button type="button" onClick={onClose} aria-label="Close panel" className="ml-2 rounded p-1 text-white/75 hover:bg-white/10"><X size={18} aria-hidden /></button>
+      </header>
 
-      {kind === "participants" ? (
-        <>
-          {isHost && participants.length > 1 && (
-            <div className="border-b border-zoom-border px-4 py-2">
-              <button
-                type="button"
-                onClick={onMuteAll}
-                className="flex items-center gap-2 rounded-lg border border-zoom-border px-3 py-1.5 text-sm font-medium hover:bg-zoom-light"
-              >
-                <MicOff className="h-4 w-4" /> Mute all
-              </button>
-            </div>
-          )}
-          <ul className="flex-1 overflow-y-auto px-4 py-3">
-          {participants.map((participant) => (
-            <li key={participant.peerId} className="flex items-center gap-3 py-2">
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-zoom-blue text-sm font-semibold text-white">
-                {participant.displayName.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">
-                  {participant.displayName}{participant.isSelf ? " (You)" : ""}
-                </span>
-                <span className="block text-xs capitalize text-zoom-grey">
-                  {participant.role}
-                  {participant.muted ? " · muted" : ""}
-                  {participant.videoOff ? " · video off" : ""}
-                </span>
-              </span>
-              {isHost && !participant.isSelf && (
-                <button
-                  type="button"
-                  onClick={() => onRemoveParticipant(participant.peerId)}
-                  aria-label={`Remove ${participant.displayName}`}
-                  title="Remove from meeting"
-                  className="rounded-full p-1.5 text-red-600 hover:bg-red-50"
-                >
-                  <UserX className="h-4 w-4" />
-                </button>
-              )}
-            </li>
-          ))}
-            {participants.length === 0 && (
-              <li className="py-6 text-center text-sm text-zoom-grey">No one has joined yet.</li>
-            )}
-          </ul>
-        </>
-      ) : (
-        <>
-          <div className="flex-1 overflow-y-auto px-4 py-3">
-            {messages.length === 0 ? (
-              <p className="py-6 text-center text-sm text-zoom-grey">
-                Messages you send in this meeting will appear here.
-              </p>
-            ) : (
-              messages.map((message) => (
-                <div key={message.id} className="py-1.5 text-sm">
-                  <span className="font-semibold">{message.sender} </span>
-                  <span className="text-xs text-zoom-grey">
-                    {new Date(message.sentAt).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
-                  <span className="block">{message.text}</span>
-                </div>
-              ))
-            )}
+      {kind === "participants" ? <>
+        <ul className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          {participants.map(participant => <li key={participant.peerId} className="group flex min-h-10 items-center gap-3 border-b border-white/[0.04] py-2">
+            <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-zoom-room-avatar-muted text-sm font-semibold text-white">{participant.displayName.slice(0, 1).toUpperCase()}</span>
+            <span className="min-w-0 flex-1 truncate text-sm">{participant.displayName}{participant.isSelf ? ` (${participant.role === "host" ? "Host, me" : "me"})` : ""}</span>
+            {participant.muted && <MicOff size={16} className="text-zoom-room-red" aria-label="Muted" />}
+            {participant.videoOff && <VideoOff size={16} className="text-zoom-room-red" aria-label="Video off" />}
+            {isHost && !participant.isSelf && <button type="button" onClick={() => onRemoveParticipant(participant.peerId)} aria-label={`Remove ${participant.displayName}`} title="Remove" className="rounded p-1 text-white/70 hover:bg-white/10 hover:text-white"><UserX size={17} aria-hidden /></button>}
+            <button type="button" onClick={onMore} aria-label={`More options for ${participant.displayName}`} className="rounded p-1 text-white/70 hover:bg-white/10"><Ellipsis size={18} aria-hidden /></button>
+          </li>)}
+          {participants.length === 0 && <li className="py-8 text-center text-sm text-white/55">No one has joined yet.</li>}
+        </ul>
+        {isHost && <footer className="flex shrink-0 justify-between px-6 pb-4">
+          <button type="button" onClick={onInvite} className="flex h-[30px] px-6 items-center justify-center gap-1.5 rounded-full bg-zoom-room-panel-button text-sm hover:bg-zoom-room-panel-hover">Invite</button>
+          <button type="button" onClick={onMuteAll} className="h-[30px] rounded-full px-6 bg-zoom-room-panel-button text-sm hover:bg-zoom-room-panel-hover">Mute All</button>
+          <button type="button" onClick={onMore} className="h-[30px] rounded-full px-6 bg-zoom-room-panel-button text-sm hover:bg-zoom-room-panel-hover">More</button>
+        </footer>}
+      </> : <>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {tip && <aside className="absolute -top-3 left-0 z-10 w-[min(324px,100%)] rounded-lg border border-white/15 bg-zoom-room-avatar p-3 text-[13px] leading-5 shadow-xl"><strong>Continue the Conversation</strong><p className="my-2">Use this meeting group chat to share a message with everyone in the meeting.</p><button className="ml-auto block rounded-md bg-zoom-room-blue px-2" onClick={() => { sessionStorage.setItem("meeting-chat-intro-seen", "1"); setTip(false); }}>Got it</button></aside>}
+          <p className="shrink-0 px-5 py-4 text-center text-xs leading-4 text-zoom-room-copy-muted">Messages addressed to “Meeting Group Chat” will also appear in the meeting group chat in Team Chat</p>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+            {messages.map(message => <div key={message.id} className="py-1.5 text-sm"><span className="font-semibold">{message.sender} </span><span className="text-xs text-white/50">{new Date(message.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><span className="block break-words">{message.text}</span></div>)}
           </div>
-          <form onSubmit={send} className="flex gap-2 border-t border-zoom-border p-3">
-            <input
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              placeholder="Type a message"
-              className="min-w-0 flex-1 rounded-lg border border-zoom-border px-3 py-2 text-sm outline-none focus:border-zoom-blue"
-            />
-            <button
-              type="submit"
-              aria-label="Send message"
-              className="rounded-lg bg-zoom-blue px-3 text-white hover:bg-blue-700"
-            >
-              <Send className="h-4 w-4" />
-            </button>
-          </form>
-        </>
-      )}
+          <div className="shrink-0 border-t border-zoom-room-divider">
+            <div className="flex h-7 items-center justify-center bg-zoom-room-panel-secondary text-xs text-zoom-room-copy-muted">♙ Who can see your messages?</div>
+            <div className="px-2 pt-2 text-xs text-white/65">to: <span className="rounded-full bg-zoom-schedule-action px-3 py-1 text-white">Meeting Group Chat</span></div>
+            <form onSubmit={send} className="p-2">
+              <textarea rows={4} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Type message here ..." className="w-full resize-none bg-transparent px-1 py-2 text-sm text-white outline-none placeholder:text-white/70" />
+              <div className="flex items-center justify-between text-white/55"><div className="flex gap-3"><button type="button" aria-label="Format message"><Pencil size={14}/></button><button type="button" aria-label="Attach file"><File size={14}/></button><button type="button" aria-label="Emoji"><Smile size={14}/></button><button type="button" aria-label="More message options">···</button></div><button type="submit" aria-label="Send message" disabled={!draft.trim()} className="rounded bg-zoom-room-divider p-1.5 text-white disabled:opacity-40"><Send size={15} aria-hidden /></button></div>
+            </form>
+          </div>
+        </div>
+      </>}
     </aside>
   );
 }

@@ -98,6 +98,61 @@ All geometry and paint in this spec refer to tokens. The viewport measurements b
 | `work-red` | #E02828 | End meeting for all action |
 | `meeting-panel` | #1F1F1F | In-meeting quick panel |
 | `meeting-black` | #111111 | In-meeting confirmation panel |
+| `room-bg` | #0B0B0B | Meeting room shell |
+| `room-topbar` | #080808 | Meeting header and toolbar |
+| `room-stage` | #191A1B | Meeting gallery stage |
+| `room-panel` | #1C1D1F | Participant and chat panels |
+| `room-divider` | #343537 | Dark room panel dividers |
+| `room-avatar` | #303033 | Camera-off avatar surface |
+| `room-avatar-muted` | #4B5563 | Participant avatar surface |
+| `room-copy-muted` | #A8A9AD | Meeting panel secondary copy |
+| `room-red` | #FF5964 | Muted/video-off indicators |
+| `room-end` | #FF4D5E | End meeting control |
+| `room-hover` | #252629 | Meeting control hover |
+| `room-blue` | #0E71EB | Meeting control focus |
+| `room-panel-button` | #2A2B2D | Participant panel actions |
+| `room-panel-hover` | #38393B | Participant panel action hover |
+| `room-panel-secondary` | #292A2C | Chat privacy strip |
+| `schedule-action` | #0E71EB | Schedule and launch primary actions |
+| `schedule-action-hover` | #095FC5 | Schedule and launch primary hover |
+| `schedule-field-border` | #B9C0CC | Schedule form fields |
+| `schedule-banner-border` | #D8EDE0 | Schedule promotion divider |
+| `schedule-banner` | #EFFAF3 | Schedule promotion background |
+| `schedule-card-border` | #DFE3E9 | Schedule completion card |
+| `schedule-divider` | #E3E5E8 | Schedule form section divider |
+| `schedule-warning-border` | #E8A66B | Schedule plan and calendar notices |
+| `schedule-warning` | #FFFDFA | Schedule plan and calendar notice background |
+| `schedule-quiet` | #F1F4F7 | Booking-link action surface |
+| `schedule-action-surface` | #F2F4F7 | Secondary schedule action |
+| `schedule-disabled-surface` | #F5F6F7 | Disabled schedule field |
+| `schedule-callout` | #F6F7F8 | Date and time callout |
+| `schedule-ink-soft` | #525866 | Secondary schedule text |
+| `schedule-muted` | #697386 | Schedule helper text |
+| `schedule-help` | #77808F | Schedule information icon |
+| `schedule-control-muted` | #667085 | Schedule dismiss control |
+| `schedule-disabled-ink` | #9298A2 | Disabled schedule field text |
+| `invite-outline` | #8D93A5 | Browser join action border |
+| `invite-rule` | #EDEDF2 | Invite header divider |
+| `invite-hover` | #F7F8FA | Browser join action hover |
+| `invite-footer` | #737373 | Invite legal footer |
+| `room-header48` | 48 px | Meeting room top bar |
+| `room-toolbar54` | 54 px | Meeting control bar |
+| `room-toolbar52` | 52 px | Captured Zoom toolbar at 466 px viewport |
+| `room-button48` | 48 px | Captured Zoom toolbar button height |
+| `room-button86` | 86 px | Captured Zoom More and End button widths |
+| `room-media-button90` | 90 px | Captured Zoom audio and video button widths |
+| `room-control52` | 52 px | Meeting control button height |
+| `room-control68` | 68 px | Meeting control minimum width |
+| `room-panel400` | 400 px | Desktop participants and chat panels |
+| `room-panel-header48` | 48 px | Meeting side panel title row |
+| `room-avatar96` | 96 px | Camera-off avatar square |
+| `room-participant-row52` | 52 px | Participant list row minimum height |
+| `schedule-row-label150` | 150 px | Desktop schedule form label column |
+| `schedule-field36` | 36 px | Schedule topic and select fields |
+| `schedule-form-max965` | 965 px | Schedule page form maximum width |
+| `launch-header64` | 64 px | Host app/browser chooser header |
+| `launch-column400` | 400 px | Host app/browser chooser actions |
+| `launch-action48` | 48 px | Host app/browser chooser action height |
 | `calendar-line` | #E4E8EC | Calendar grid |
 
 ### Shared state rules
@@ -131,22 +186,22 @@ All geometry and paint in this spec refer to tokens. The viewport measurements b
 - **Order:** “Join Meeting”; “Meeting ID or Personal Link Name”; then assessment-only “Your name”, “Don’t connect to audio”, “Turn off my video”; “Cancel”, “Join”. Reuse `control40` for the name, `g16` between added groups and `g32` before the footer. Grow the modal height by the added rows. Checkbox box size and resulting total height are open.
 - **States:** default empty fields and unchecked options. Hover as shared. Active field uses the shared focus treatment; checked boxes set entry preferences. Disable “Join” for empty or invalid ID/name or in-flight request. Muted/camera-off are pending preferences until admission. Error: “Meeting not found” / “Enter a meeting ID and your name”. No list. [Zoom Workplace](https://app.zoom.us/)
 
-## 03. Schedule a Meeting modal
+## 03. Schedule a Meeting page
 
-- **Reference:** Zoom documents scheduling via the portal. Modal geometry is assessment-specific. Reuse `modal-content`, `g32` insets, `r32`, `control40` fields, `control32` actions and `g16` field spacing. Multiline field height, date-grid column widths and modal height are open.
-- **Order and copy:** “Schedule a Meeting”, “Topic”, “Description”, “Date”, “Time”, “Duration”, “Time Zone”, “Cancel”, “Save”. Date precedes time. Save follows the last field.
-- **States:** default dates and time zone use the account context; hover and active share the form states. Disable Save while invalid or submitting. Muted/camera-off N/A. Empty selectors: “No options available”. Error: “Enter a valid date and time” / “Could not schedule the meeting”. [Scheduling](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0060700) · [Time zone](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0063717)
+- **Reference:** the three supplied `/meeting/schedule` screenshots. Order: portal header, green Workplace Pro notice, 300 px product rail, “Back to Meetings”, form title, two-column label and field rows, bottom Save and Cancel actions. At the 1365 px screenshot width, the form is capped at 965 px with a 150 px label column. Form controls are 36 px high; topic spans the field column. The notice is dismissed in place.
+- **Fields and copy:** “Schedule Meeting”, required “Topic” (initial value “My Meeting”), “Add Description”, “When” with date, hour, minute and AM/PM selectors, “Let your invitee pick a time instead.”, “Duration” with hours and minutes, 40-minute Basic plan notice, “Time Zone”, “Recurring meeting”, “Invitees”, calendar connection notice, “Meeting ID” with automatic and personal ID choices, “Template”, “Whiteboard”, “Docs”, “Security”, “Passcode”, “Waiting Room”, “Encryption”, “Zoom AI”, “Workflow”, “My Notes”, “Meeting chat”, “Video”, “Options”, “Save”, “Cancel”.
+- **States and behavior:** date, time, timezone and duration feed the meeting creation request; title and description are stored. Description expands inline. Recurring, passcode, waiting room, encryption, invitee, AI, notes, chat and video controls update their local form state. Disable Save while signed out, invalid, or submitting. On success, show the created meeting ID and copy-invite control. Muted/camera-off N/A. Error: “Choose a meeting duration of at least 5 minutes” / “Could not schedule the meeting”.
 
 ## 04. Meeting room, host
 
-- **Reference:** support confirms the bottom toolbar and role-dependent controls. Top bar height, gallery tile widths and aspect rules, control bar height, panel widths and dark palette are open. Reuse `g8` between controls, `g16` inside panels and `icon-control` for control icons. Gallery uses remaining height between bars.
-- **Order and copy:** top bar (meeting name, meeting info, “View”); gallery; right panel when selected; bottom control bar (“Audio”, “Video”, “Participants”, “Chat”, “Share”, “Host tools”, “More”, “End”). Participant panel: heading, rows, “Mute All”. Chat panel: heading, message list, composer, “Send”. Feature-gated controls may appear inside “More”.
+- **Reference:** supplied active-host screenshots. Shell is `room-bg`; top bar is 48 px; stage is `room-stage`; bottom toolbar is 54 px. Controls are 52 px high with 68 px minimum width and 8 px gaps. Desktop side panels are 400 px wide with a 48 px title row and `room-panel` background. Camera-off single-person stage centers a 96 px square identity tile. Active video tiles keep 16:9 proportions in gallery mode. Use `g16` inside panels and `icon-control` for control icons.
+- **Order and copy:** top bar (meeting information, “Yugal Bansal’s Zoom Meeting”, security, notes, AI, layout, invite); gallery; selected right panel; bottom control bar (“Mute”/“Unmute”, “Video”/“Start Video”, “Participants”, “Chat”, “React”, “Share”, “Host tools”, “More”, “End”). Participant panel shows identity, host/me label, microphone and camera states, row menu, then “Invite”, “Mute All”, and “More”. Chat panel shows group-chat notice, recipients, composer and send.
 - **States:** hover reveals tile actions, active control selects its panel, disabled action indicates permission or pending command. Muted: “Unmute”. Camera-off: “Start Video”. Both preserve tile ordering. Empty: “No other participants”, “No messages yet”, “No video feeds”. Error: “Connection lost” / “Reconnect”. [Host controls](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0065164) · [Participants](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0065566)
 
 ## 05. Meeting room, participant
 
-- **Reference:** reuse the host room layout model with `icon-control`, `g8` control gaps and `g16` panel insets. Tray width, placement, height and participant-specific toolbar alignment are open.
-- **Order and copy:** top bar; gallery; selected panel; “Audio”, “Video”, “Participants”, “Chat”, permission-gated “Share”, “Reactions”, “More”, “Leave”. Reactions tray includes “Raise Hand” / “Lower Hand”. Host-only moderation controls are omitted.
+- **Reference:** supplied participant room screenshot; reuse host shell, 48 px header, 54 px toolbar, 400 px side panel, `room-stage`, `room-panel`, `icon-control`, `g8` control gaps and `g16` panel insets.
+- **Order and copy:** top bar; gallery; selected panel; “Mute”/“Unmute”, “Video”/“Start Video”, “Participants”, “Chat”, “React”, “Share”, “Raise hand”/“Lower hand”, “More”, “Leave”. Reactions tray includes “Raise Hand” / “Lower Hand”. Host-only moderation controls are omitted.
 - **States:** hover reveals control label or tile actions, active tray and raised hand stay indicated, disable actions prohibited by the host. Muted: “Unmute”. Camera-off: “Start Video”. Empty: “No other participants”, “No messages yet”, “Reactions unavailable”. Error: “Connection lost” / “Reconnect”. [Web App controls](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0064261) · [Raise-hand shortcut](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0067050)
 
 ## 06. Share Screen picker
@@ -193,7 +248,7 @@ All geometry and paint in this spec refer to tokens. The viewport measurements b
 
 ## 13. Invite link landing
 
-- **Measured:** public invitation launcher renders before meeting validation. Header `header64`; heading `invite-title`; `g52` below heading box to `invite-app`; then `g20` to `invite-browser` and `g20` to download text. Buttons use `r8`, `type-body`, `invite-column`; heading uses `type-section` and `bold`. `font-invite` throughout. Captured with a non-live ID.
+- **Reference:** supplied host launch screenshot and public invitation launcher. Route `/s/{meetingId}` shows the local browser/app choice after a host creates a meeting. Header `launch-header64`; action column `launch-column400`; actions `launch-action48` with `r8`; `g20` between buttons. Heading “Join meeting”; app choice is primary blue, browser choice white with `invite-outline`. Footer uses `invite-footer`.
 - **Order and copy:** “Join meeting”, “Join from Zoom Workplace app”, “Join from browser”, download help with “Download Now”, legal text, footer. Header contains wordmark, support and language.
 - **States:** primary `meeting-blue` / `surface`; secondary `surface` / `ink` with `outline-border`. Use shared hover and focus as assessment treatment. Disable repeated launch while pending, then restore. Muted/camera-off N/A before entry. No list. Error after validation: “This meeting is unavailable” and “Try another meeting ID”. [Public launcher capture](frontend/public/reference/13-invite-link-landing.png)
 

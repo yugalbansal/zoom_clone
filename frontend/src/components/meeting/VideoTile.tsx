@@ -9,16 +9,17 @@ interface VideoTileProps {
   muted: boolean;
   videoOff: boolean;
   isLocal?: boolean;
+  fill?: boolean;
 }
 
-export default function VideoTile({ stream, name, muted, videoOff, isLocal }: VideoTileProps) {
+export default function VideoTile({ stream, name, muted, videoOff, isLocal, fill }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
     if (videoRef.current && stream) {
       videoRef.current.srcObject = stream;
     }
-  }, [stream]);
+  }, [stream, videoOff]);
 
   const initials = name
     .split(" ")
@@ -27,26 +28,27 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal }: Vi
     .join("")
     .toUpperCase();
 
+  const liveVideo = Boolean(stream && !videoOff);
+
   return (
-    <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg bg-[#1a1a1a] ring-1 ring-white/10">
-      {stream && (
+    <div className={`relative flex w-full items-center justify-center overflow-hidden bg-zoom-room-stage ${liveVideo ? `${fill ? "h-full" : "aspect-video"} rounded-sm ring-1 ring-white/10` : "h-full min-h-[220px]"}`}>
+      {liveVideo && (
         <video
           ref={videoRef}
           autoPlay
           playsInline
           muted={isLocal}
-          className={`absolute inset-0 h-full w-full object-cover ${isLocal ? "-scale-x-100" : ""} ${videoOff ? "opacity-0" : ""}`}
+          className={`absolute inset-0 h-full w-full object-cover ${isLocal ? "-scale-x-100" : ""}`}
         />
       )}
-      {(!stream || videoOff) && (
-        <span className="flex h-24 w-24 items-center justify-center rounded-full bg-[#3a3a4a] text-3xl font-semibold text-white">
+      {!liveVideo && (
+        <span className="grid size-24 place-items-center bg-zoom-room-avatar text-2xl font-medium text-white">
           {initials || "?"}
         </span>
       )}
-      <span className="absolute bottom-0 left-0 flex items-center gap-1.5 bg-black/70 px-2.5 py-1 text-[13px] text-white">
+      <span data-tile-name className="absolute bottom-1 left-1 flex items-center gap-1.5 bg-black/75 px-1.5 py-1 text-sm text-white">
         {muted && <MicOff className="h-3.5 w-3.5 text-red-400" />}
         {name}
-        {isLocal ? " (You)" : ""}
       </span>
     </div>
   );
