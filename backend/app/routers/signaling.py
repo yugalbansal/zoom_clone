@@ -302,6 +302,10 @@ async def _handle_message(
             target is None
             or target.peer_id == peer.peer_id
             or target.admission != "admitted"
+            # Media only flows inside one session/breakout room. Enforce
+            # it here, not just in the client, so a crafted client cannot
+            # signal across breakout rooms.
+            or target.group != peer.group
         ):
             await signaling.send(peer, {"type": "error", "message": "Peer not found"})
             return False
@@ -338,6 +342,7 @@ async def _handle_message(
                 "raised": peer.hand_raised,
             },
             exclude_peer_id=peer.peer_id,
+            group=peer.group,
         )
         return False
 
@@ -351,6 +356,7 @@ async def _handle_message(
                 "emoji": message["emoji"],
             },
             exclude_peer_id=peer.peer_id,
+            group=peer.group,
         )
         return False
 
@@ -411,9 +417,13 @@ async def _handle_message(
             await signaling.send(peer, {"type": "error", "message": "Only the host can clear the whiteboard"})
             return False
         if message_type == "whiteboard-clear":
-            room.whiteboard.clear()
+            # Clear only this session's strokes; another breakout room's
+            # board is not this peer's to erase.
+            room.whiteboard = [s for s in room.whiteboard if s.get("group", 0) != peer.group]
             await signaling.broadcast(
-                meeting_code, {"type": "whiteboard-clear", "by": peer.display_name}
+                meeting_code,
+                {"type": "whiteboard-clear", "by": peer.display_name},
+                group=peer.group,
             )
             return False
         stroke = {
@@ -421,6 +431,9 @@ async def _handle_message(
             "width": message["stroke"]["width"],
             "points": message["stroke"]["points"],
             "erase": bool(message["stroke"].get("erase", False)),
+            # Server-side tag so strokes stay inside their breakout room,
+            # including for late joiners who receive the stored board.
+            "group": peer.group,
         }
         room.whiteboard.append(stroke)
         # Keep memory bounded: the oldest strokes go first.
@@ -429,6 +442,7 @@ async def _handle_message(
             meeting_code,
             {"type": "whiteboard-stroke", "stroke": stroke},
             exclude_peer_id=peer.peer_id,
+            group=peer.group,
         )
         return False
 
@@ -464,6 +478,11 @@ async def _handle_message(
             return False
         if target.peer_id != peer.peer_id and peer.role != "host":
             await signaling.send(peer, {"type": "error", "message": "Only the host can do that"})
+            return False
+        # Same owner protection as mute/remove/co-host changes: a co-host
+        # may rename participants, never the meeting owner.
+        if target.owner and not peer.owner:
+            await signaling.send(peer, {"type": "error", "message": "Co-hosts cannot do that to the host"})
             return False
         if target.peer_id == peer.peer_id and peer.role != "host" and not _permissions(meeting_code)["rename_self"]:
             await signaling.send(peer, {"type": "error", "message": "The host has disabled renaming"})
@@ -670,6 +689,13 @@ async def _handle_message(
             {"type": "waiting-room-changed", "enabled": enabled},
             exclude_peer_id=peer.peer_id,
         )
+        if not enabled:
+            # Turning the waiting room off lets everyone already waiting
+            # straight in; leaving them parked until individually
+            # admitted reads as a hang, not a setting change.
+            for waiting_peer in list(signaling.registry.peers(meeting_code)):
+                if waiting_peer.admission == "waiting":
+                    await _admit_peer(meeting_code, meeting_id, waiting_peer)
         return False
 
     if message_type == "lock-meeting":
@@ -705,35 +731,7 @@ async def _handle_message(
         if target is None or target.admission != "waiting":
             await signaling.send(peer, {"type": "error", "message": "Peer not found"})
             return False
-        target.admission = "admitted"
-        with SessionLocal() as db:
-            row = db.scalar(
-                select(Participant).where(
-                    Participant.meeting_id == meeting_id,
-                    Participant.user_id == target.user_id,
-                    Participant.left_at.is_(None),
-                )
-            )
-            if row is not None:
-                row.admission = "admitted"
-                db.commit()
-        admitted = [p.to_public() for p in signaling.registry.peers(meeting_code) if p.admission == "admitted" and p.peer_id != target.peer_id]
-        await signaling.send(
-            target,
-            {
-                "type": "admitted",
-                "participants": admitted,
-                "peer": target.to_public(),
-                **_room_state(meeting_code, target),
-            },
-        )
-        await signaling.broadcast(
-            meeting_code,
-            {"type": "peer-joined", "peer": target.to_public()},
-            exclude_peer_id=target.peer_id,
-        )
-        # Admitted peers offer to the newcomer (existing-peers-offer rule):
-        # they learn about them via peer-joined above.
+        await _admit_peer(meeting_code, meeting_id, target)
         return False
 
     if message_type == "remove-participant":
@@ -769,6 +767,47 @@ async def _handle_message(
         return False
 
     return False
+
+
+async def _admit_peer(meeting_code: str, meeting_id: int, target: signaling.Peer) -> None:
+    """Move one waiting peer into the meeting and announce them.
+
+    Used by the host's Admit action and by turning the waiting room off,
+    which admits everyone currently waiting.
+    """
+    target.admission = "admitted"
+    with SessionLocal() as db:
+        row = db.scalar(
+            select(Participant).where(
+                Participant.meeting_id == meeting_id,
+                Participant.user_id == target.user_id,
+                Participant.left_at.is_(None),
+            )
+        )
+        if row is not None:
+            row.admission = "admitted"
+            db.commit()
+    admitted = [
+        p.to_public()
+        for p in signaling.registry.peers(meeting_code)
+        if p.admission == "admitted" and p.peer_id != target.peer_id
+    ]
+    await signaling.send(
+        target,
+        {
+            "type": "admitted",
+            "participants": admitted,
+            "peer": target.to_public(),
+            **_room_state(meeting_code, target),
+        },
+    )
+    await signaling.broadcast(
+        meeting_code,
+        {"type": "peer-joined", "peer": target.to_public()},
+        exclude_peer_id=target.peer_id,
+    )
+    # Admitted peers offer to the newcomer (existing-peers-offer rule):
+    # they learn about them via peer-joined above.
 
 
 def _mark_participant_left(meeting_code: str, meeting_id: int, target: signaling.Peer) -> None:
@@ -812,7 +851,9 @@ def _room_state(meeting_code: str, peer: signaling.Peer) -> dict:
         return {"permissions": dict(signaling.DEFAULT_PERMISSIONS), "whiteboard": [], "breakouts": [], "whiteboard_open_by": None}
     return {
         "permissions": room.permissions,
-        "whiteboard": room.whiteboard,
+        # Only this peer's session/breakout room strokes; the stored board
+        # must not leak another room's drawing to a late joiner.
+        "whiteboard": [s for s in room.whiteboard if s.get("group", 0) == peer.group],
         "breakouts": room.breakouts,
         "whiteboard_open_by": room.whiteboard_open_by,
     }
