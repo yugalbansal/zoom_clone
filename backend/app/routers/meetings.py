@@ -4,7 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.ratelimit import check_rate_limit
-from app.core.security import get_current_user, issue_token, request_token, set_auth_cookie, user_from_token
+from app.core.security import (
+    get_account_user,
+    get_current_user,
+    issue_token,
+    request_tokens,
+    set_auth_cookie,
+    user_from_token,
+)
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.meeting import (
@@ -23,7 +30,7 @@ from app.schemas.meeting import (
 )
 from app.services import meetings as meeting_service
 from app.services import signaling
-from app.services.auth import DEMO_EMAIL
+from app.services.auth import is_demo_email
 
 router = APIRouter(prefix="/api/meetings", tags=["meetings"])
 
@@ -31,9 +38,11 @@ router = APIRouter(prefix="/api/meetings", tags=["meetings"])
 @router.post("/instant", response_model=MeetingResponse, status_code=status.HTTP_201_CREATED)
 def create_instant(
     payload: InstantMeetingRequest,
+    request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
+    check_rate_limit(request, "meeting_create", current_user.email)
     meeting = meeting_service.create_instant_meeting(db, current_user, payload.title)
     return meeting_to_response(meeting, current_user)
 
@@ -41,9 +50,11 @@ def create_instant(
 @router.post("/schedule", response_model=MeetingResponse, status_code=status.HTTP_201_CREATED)
 def schedule(
     payload: ScheduleMeetingRequest,
+    request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
+    check_rate_limit(request, "meeting_create", current_user.email)
     meeting = meeting_service.schedule_meeting(db, current_user, payload)
     return meeting_to_response(meeting, current_user)
 
@@ -99,17 +110,14 @@ def get_meeting(
         db, meeting, current_user
     ):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Join the meeting to see its details")
-    is_waiting = meeting_service._is_waiting(db, meeting.id, current_user.id)
-    return meeting_to_response(
-        meeting,
-        current_user,
-        is_waiting=is_waiting,
-        reveal_passcode=meeting_service.is_active_participant(db, meeting, current_user),
+    is_waiting = meeting_service._is_waiting(
+        db, meeting.id, current_user.id, meeting.meeting_code
     )
+    return meeting_to_response(meeting, current_user, is_waiting=is_waiting)
 
 
-def _ensure_not_removed(meeting_code: str, user: User) -> None:
-    if signaling.registry.is_removed(meeting_code, user.id):
+def _ensure_not_removed(db: Session, meeting, user: User) -> None:
+    if meeting_service.is_removed(db, meeting, user):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "You have been removed from this meeting by the host"
         )
@@ -145,11 +153,10 @@ def join(
     current_user: User = Depends(get_current_user),
 ):
     check_rate_limit(request, "meeting_join", code)
-    _ensure_not_removed(meeting_service.normalise_meeting_code(code), current_user)
     meeting, is_waiting = meeting_service.join_meeting(
         db, current_user, code, payload.display_name, payload.passcode, payload.pwd
     )
-    return meeting_to_response(meeting, current_user, is_waiting=is_waiting, reveal_passcode=True)
+    return meeting_to_response(meeting, current_user, is_waiting=is_waiting)
 
 
 @router.post("/{code}/invite-join", response_model=MeetingResponse)
@@ -161,19 +168,26 @@ def join_from_invite(
     db: Session = Depends(get_db),
 ):
     check_rate_limit(request, "invite_join", code)
-    access_token = request_token(request)
     meeting = meeting_service.get_meeting_by_code(db, code)
     if meeting.status == "ended":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
 
-    user = user_from_token(db, access_token)
+    user = None
+    for token in request_tokens(request):
+        user = user_from_token(db, token)
+        if user is not None:
+            break
     if user is not None:
-        _ensure_not_removed(meeting.meeting_code, user)
-    guest = user is None or user.email == DEMO_EMAIL
-    # Check the passcode before creating a throwaway guest account. The
-    # host, and anyone already in the meeting, were checked before.
+        _ensure_not_removed(db, meeting, user)
+    guest = user is None or is_demo_email(user.email)
+    # Check the passcode before creating a throwaway guest account.
+    # Only the host, or someone with a live socket already in the
+    # room, skips it: a stale participant row must not bypass a
+    # rotated passcode (join_meeting re-checks the same way).
     already_in = not guest and (
-        meeting.host_id == user.id or meeting_service.is_active_participant(db, meeting, user)
+        meeting.host_id == user.id
+        or meeting_service.has_live_peer(meeting.meeting_code, user.id)
+        or meeting_service.passcode_already_verified(db, meeting, user)
     )
     if not already_in and not meeting_service.passcode_ok(meeting, payload.passcode, payload.pwd):
         raise HTTPException(
@@ -193,7 +207,7 @@ def join_from_invite(
     joined, is_waiting = meeting_service.join_meeting(
         db, user, meeting.meeting_code, payload.display_name, payload.passcode, payload.pwd
     )
-    result = meeting_to_response(joined, user, is_waiting=is_waiting, reveal_passcode=True)
+    result = meeting_to_response(joined, user, is_waiting=is_waiting)
     if guest:
         set_auth_cookie(response, user)
         result.access_token = issue_token(user)
@@ -270,8 +284,10 @@ def put_notes(
 def feedback(
     code: str,
     payload: MeetingFeedbackRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    check_rate_limit(request, "feedback", f"{code}:{current_user.email}")
     meeting_service.add_feedback(db, current_user, code, payload.rating, payload.comment)
     return {"detail": "Thanks for your feedback"}

@@ -16,6 +16,31 @@ from app.models.user import User
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
+def _clean_single_line(value: str) -> str:
+    """Strip control characters (incl. CR/LF) from one-line text.
+
+    Titles and names flow into calendar exports and page headings;
+    embedded newlines there are a header-injection vector, never
+    legitimate content.
+    """
+    cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in value or "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _clean_multiline(value: str) -> str:
+    cleaned = "".join(
+        ch if (ch >= " " and ch != "\x7f") or ch in "\n\t" else " " for ch in value or ""
+    )
+    return cleaned.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _validate_passcode(value: str) -> str:
+    value = (value or "").strip()
+    if value and (len(value) < 6 or not value.isalnum()):
+        raise ValueError("Passcode must be at least 6 letters or numbers")
+    return value
+
+
 def _normalise_invitees(raw: str) -> str:
     """Split on commas/semicolons/spaces, keep plausible emails, lowercase."""
     parts = re.split(r"[,\s;]+", raw or "")
@@ -29,6 +54,11 @@ def _normalise_invitees(raw: str) -> str:
 
 class InstantMeetingRequest(BaseModel):
     title: str | None = Field(default=None, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value: str | None) -> str | None:
+        return _clean_single_line(value) if isinstance(value, str) else value
 
 
 class ScheduleMeetingRequest(BaseModel):
@@ -46,6 +76,10 @@ class ScheduleMeetingRequest(BaseModel):
     join_anytime: bool = False
     mute_on_entry: bool = False
     auto_record: bool = False
+    notes_enabled: bool = True
+    ai_summary_enabled: bool = True
+    ai_questions_enabled: bool = True
+    use_personal_code: bool = False
     invitees: str = Field(default="", max_length=2000)
     # Recurring series: "daily" | "weekly" | "monthly", every N, N times.
     recurrence: str = Field(default="", max_length=16)
@@ -57,10 +91,20 @@ class ScheduleMeetingRequest(BaseModel):
     def normalise_invitees(cls, value: str) -> str:
         return _normalise_invitees(value)
 
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value: str) -> str:
+        return _clean_single_line(value)
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str) -> str:
+        return _clean_multiline(value)
+
     @field_validator("passcode")
     @classmethod
     def strip_passcode(cls, value: str) -> str:
-        return (value or "").strip()
+        return _validate_passcode(value)
 
     @field_validator("recurrence")
     @classmethod
@@ -90,10 +134,33 @@ class UpdateMeetingRequest(BaseModel):
     def normalise_invitees(cls, value: str | None) -> str | None:
         return _normalise_invitees(value) if isinstance(value, str) else value
 
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value: str | None) -> str | None:
+        return _clean_single_line(value) if isinstance(value, str) else value
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        return _clean_multiline(value) if isinstance(value, str) else value
+
+    @field_validator("passcode")
+    @classmethod
+    def validate_passcode(cls, value: str | None) -> str | None:
+        return _validate_passcode(value) if isinstance(value, str) else value
+
 
 class JoinMeetingRequest(BaseModel):
     display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     passcode: str = Field(default="", max_length=16)
+
+    @field_validator("display_name")
+    @classmethod
+    def clean_display_name(cls, value: str) -> str:
+        cleaned = _clean_single_line(value)
+        if not cleaned:
+            raise ValueError("Enter your name")
+        return cleaned
     # The "pwd" token from an invite link (Zoom's /j/<id>?pwd=...). It
     # stands in for the passcode so people joining by link are not asked.
     pwd: str = Field(default="", max_length=64)
@@ -117,8 +184,10 @@ class MeetingResponse(BaseModel):
     # host (they created it); guests learn *that* one is required, not it.
     has_passcode: bool = False
     passcode: str = ""
-    # Shown with the passcode (host and admitted participants only): the
-    # numeric passcode for phone/room systems and the invite-link token.
+    # Shown with the passcode (host only): the numeric passcode for
+    # phone/room systems and the invite-link token. Participants who
+    # could read these could re-enter after removal or share entry
+    # the host never approved.
     numeric_passcode: str = ""
     invite_pwd: str = ""
     waiting_room: bool = False
@@ -129,6 +198,9 @@ class MeetingResponse(BaseModel):
     join_anytime: bool = False
     mute_on_entry: bool = False
     auto_record: bool = False
+    notes_enabled: bool = True
+    ai_summary_enabled: bool = True
+    ai_questions_enabled: bool = True
     invitees: list[str] = []
     recurrence_rule: str = ""
     recurrence_parent_id: int | None = None
@@ -204,9 +276,11 @@ def meeting_to_response(
     reveal_passcode: bool = False,
 ) -> MeetingResponse:
     is_host = meeting.host_id == current_user.id
-    # The host always sees the passcode; admitted participants see it in
-    # the in-meeting information panel, as in Zoom.
-    reveal = is_host or (reveal_passcode and not is_waiting)
+    # Only the host ever receives the passcode, numeric passcode or
+    # invite token. `reveal_passcode` is kept for call-site clarity
+    # but no longer widens this: a participant who learns the
+    # passcode can re-enter after removal and invite others.
+    reveal = is_host and not is_waiting
     return MeetingResponse(
         id=meeting.id,
         meeting_code=meeting.meeting_code,
@@ -233,6 +307,9 @@ def meeting_to_response(
         join_anytime=_bool(meeting.join_anytime),
         mute_on_entry=_bool(meeting.mute_on_entry),
         auto_record=_bool(meeting.auto_record),
+        notes_enabled=_bool(getattr(meeting, "notes_enabled", 1)),
+        ai_summary_enabled=_bool(getattr(meeting, "ai_summary_enabled", 1)),
+        ai_questions_enabled=_bool(getattr(meeting, "ai_questions_enabled", 1)),
         invitees=(
             [i for i in (meeting.invitees or "").split(",") if i] if is_host else []
         ),

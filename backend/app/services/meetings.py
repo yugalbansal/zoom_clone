@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import calendar
 import re
@@ -5,13 +6,13 @@ import secrets
 from datetime import timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, delete, exists, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.meeting import Meeting
 from app.models.meeting_notes import MeetingFeedback, MeetingNote
-from app.models.participant import Participant
+from app.models.participant import MeetingRemoval, Participant
 from app.models.user import User, utcnow
 from app.schemas.meeting import (
     ScheduleMeetingRequest,
@@ -119,6 +120,9 @@ def _security_fields(payload: ScheduleMeetingRequest) -> dict:
         "join_anytime": bool(payload.join_anytime),
         "mute_on_entry": bool(payload.mute_on_entry),
         "auto_record": bool(payload.auto_record),
+        "notes_enabled": bool(payload.notes_enabled),
+        "ai_summary_enabled": bool(payload.ai_summary_enabled),
+        "ai_questions_enabled": bool(payload.ai_questions_enabled),
         "invitees": payload.invitees or "",
     }
 
@@ -151,7 +155,45 @@ def schedule_meeting(db: Session, host: User, payload: ScheduleMeetingRequest) -
         recurrence_rule=rule_text,
         **security,
     )
-    created = _create_with_unique_code(db, first)
+    if payload.use_personal_code and host.personal_meeting_code:
+        # Personal Meeting ID: the host's standing room code. One meeting
+        # row owns the code; an ended personal meeting is revived with the
+        # new schedule instead of inserting a duplicate code.
+        existing = db.scalar(
+            select(Meeting).where(Meeting.meeting_code == host.personal_meeting_code)
+        )
+        if existing is not None and existing.status != "ended":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Your Personal Meeting ID already has a scheduled or live meeting",
+            )
+        if existing is not None:
+            # A revived personal meeting is a new incarnation: people
+            # from the previous one must not keep details/notes access
+            # to it without joining again.
+            db.execute(delete(Participant).where(Participant.meeting_id == existing.id))
+            db.execute(delete(MeetingNote).where(MeetingNote.meeting_id == existing.id))
+            db.execute(delete(MeetingFeedback).where(MeetingFeedback.meeting_id == existing.id))
+            db.execute(delete(MeetingRemoval).where(MeetingRemoval.meeting_id == existing.id))
+            existing.title = first.title
+            existing.description = first.description
+            existing.start_time = first.start_time
+            existing.duration_minutes = first.duration_minutes
+            existing.status = "scheduled"
+            existing.recurrence_rule = first.recurrence_rule
+            for key, value in security.items():
+                setattr(existing, key, value)
+            db.commit()
+            db.refresh(existing)
+            created = existing
+        else:
+            first.meeting_code = host.personal_meeting_code
+            db.add(first)
+            db.commit()
+            db.refresh(first)
+            created = first
+    else:
+        created = _create_with_unique_code(db, first)
     if rule and payload.recurrence_count > 1:
         parent_id = created.id
         created.recurrence_parent_id = parent_id
@@ -272,6 +314,11 @@ def list_recent(db: Session, user: User) -> list[Meeting]:
     joined = exists().where(
         Participant.meeting_id == Meeting.id,
         Participant.user_id == user.id,
+        Participant.admission == "admitted",
+    )
+    removed = exists().where(
+        MeetingRemoval.meeting_id == Meeting.id,
+        MeetingRemoval.user_id == user.id,
     )
     return list(
         db.scalars(
@@ -282,6 +329,7 @@ def list_recent(db: Session, user: User) -> list[Meeting]:
                     and_(Meeting.host_id == user.id, Meeting.status.in_(("scheduled", "ended"))),
                     joined,
                 ),
+                ~removed,
                 Meeting.start_time <= utcnow(),
             )
             .order_by(Meeting.start_time.desc())
@@ -305,6 +353,31 @@ def passcode_ok(meeting: Meeting, supplied: str = "", pwd: str = "") -> bool:
     return bool(pwd) and hmac.compare_digest(pwd, invite_pwd(meeting))
 
 
+def _passcode_fingerprint(meeting: Meeting) -> str:
+    return hashlib.sha256((meeting.passcode or "").encode()).hexdigest()
+
+
+def passcode_already_verified(db: Session, meeting: Meeting, user: User) -> bool:
+    """Active row admitted under the *current* passcode.
+
+    Lets the same browser re-confirm a join without re-typing the
+    passcode, while a rotation (which changes the fingerprint)
+    forces everyone without a live socket to prove the new one.
+    """
+    row = db.scalar(
+        select(Participant).where(
+            Participant.meeting_id == meeting.id,
+            Participant.user_id == user.id,
+            Participant.left_at.is_(None),
+        )
+    )
+    return bool(
+        row is not None
+        and row.passcode_hash
+        and hmac.compare_digest(row.passcode_hash, _passcode_fingerprint(meeting))
+    )
+
+
 def _check_passcode(meeting: Meeting, supplied: str, *, is_host: bool, pwd: str = "") -> None:
     if is_host or passcode_ok(meeting, supplied, pwd):
         return
@@ -326,17 +399,94 @@ def is_active_participant(db: Session, meeting: Meeting, user: User) -> bool:
     ) is not None
 
 
-def has_participated(db: Session, meeting: Meeting, user: User) -> bool:
-    """Has a participant row for this meeting (current or past)."""
+def is_removed(db: Session, meeting: Meeting, user: User) -> bool:
+    """Host removed this account from the meeting (persisted)."""
+    if meeting.host_id == user.id:
+        return False
+    from app.services import signaling
+
+    if signaling.registry.is_removed(meeting.meeting_code, user.id):
+        return True
     return db.scalar(
-        select(Participant.id).where(
-            Participant.meeting_id == meeting.id,
-            Participant.user_id == user.id,
+        select(MeetingRemoval.id).where(
+            MeetingRemoval.meeting_id == meeting.id,
+            MeetingRemoval.user_id == user.id,
         )
     ) is not None
 
 
-def _is_waiting(db: Session, meeting_id: int, user_id: int) -> bool:
+def record_removal(db: Session, meeting: Meeting, user_id: int) -> str:
+    """Persist a host removal and rotate the passcode.
+
+    Rotation matters as much as the removal row: the removed person
+    may have learned the passcode or invite link while inside, and a
+    fresh guest/account identity must not be able to reuse them.
+    Returns the new passcode so the host can share a fresh invite.
+    """
+    existing = db.scalar(
+        select(MeetingRemoval).where(
+            MeetingRemoval.meeting_id == meeting.id,
+            MeetingRemoval.user_id == user_id,
+        )
+    )
+    if existing is None:
+        db.add(MeetingRemoval(meeting_id=meeting.id, user_id=user_id))
+    meeting.passcode = generate_passcode()
+    db.commit()
+    db.refresh(meeting)
+    return meeting.passcode
+
+
+def has_live_peer(meeting_code: str, user_id: int) -> bool:
+    """True while this account holds a live socket in the room."""
+    from app.services import signaling
+
+    return any(
+        peer.user_id == user_id for peer in signaling.registry.peers(meeting_code)
+    )
+
+
+def _live_room_flag(meeting: Meeting, room_attr: str, db_value: bool) -> bool:
+    """Live room override (co-host session settings) or the DB value."""
+    from app.services import signaling
+
+    room = signaling.registry.room(meeting.meeting_code)
+    if room is not None:
+        value = getattr(room, room_attr, None)
+        if value is not None:
+            return bool(value)
+    return bool(db_value)
+
+
+def has_participated(db: Session, meeting: Meeting, user: User) -> bool:
+    """Was admitted to this meeting (current or past), not removed.
+
+    Waiting-room-only and removed users do not count: they never saw
+    the meeting, so its details stay closed to them.
+    """
+    if is_removed(db, meeting, user):
+        return False
+    return db.scalar(
+        select(Participant.id).where(
+            Participant.meeting_id == meeting.id,
+            Participant.user_id == user.id,
+            Participant.admission == "admitted",
+        )
+    ) is not None
+
+
+def _is_waiting(db: Session, meeting_id: int, user_id: int, meeting_code: str = "") -> bool:
+    # A live socket held in the waiting room counts even if its DB row
+    # still says admitted (the host enabled the waiting room after the
+    # REST join but before the socket connected).
+    if meeting_code:
+        from app.services import signaling
+
+        if any(
+            peer.user_id == user_id and peer.admission == "waiting"
+            for peer in signaling.registry.peers(meeting_code)
+        ):
+            return True
     row = db.scalar(
         select(Participant).where(
             Participant.meeting_id == meeting_id,
@@ -367,6 +517,18 @@ def join_meeting(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
 
     is_host = meeting.host_id == user.id
+    if is_removed(db, meeting, user):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "You have been removed from this meeting by the host",
+        )
+    # As in Zoom, a scheduled meeting opens when the host starts it (even
+    # early), or at any time when "join before host" is on. This check
+    # runs before the passcode so an unstarted meeting cannot be used
+    # as a passcode-guessing oracle.
+    if meeting.type == "scheduled" and not is_host:
+        if meeting.status == "scheduled" and not meeting.join_anytime:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Please wait for the host to start this meeting")
     active = db.scalar(
         select(Participant).where(
             Participant.meeting_id == meeting.id,
@@ -374,21 +536,24 @@ def join_meeting(
             Participant.left_at.is_(None),
         )
     )
-    # Someone already in the meeting (a page refresh, or the room page
-    # re-confirming the join) was checked when they first came in.
+    # An active participant row alone does not prove the person is in
+    # the meeting: a REST join that never opened a socket leaves one
+    # behind. Only a live socket skips re-checks (a refresh while the
+    # old connection is still registered). Everyone else is checked
+    # against the *current* passcode and lock state, so rotating the
+    # passcode or locking the meeting takes effect immediately.
+    live = has_live_peer(meeting.meeting_code, user.id)
+    waiting_enabled = _live_room_flag(
+        meeting, "waiting_room_enabled", bool(meeting.waiting_room_enabled)
+    )
+    locked = _live_room_flag(meeting, "locked", bool(meeting.locked))
+    if not live:
+        if not passcode_already_verified(db, meeting, user):
+            _check_passcode(meeting, passcode, is_host=is_host, pwd=pwd)
+        if locked and not is_host:
+            raise HTTPException(status.HTTP_423_LOCKED, "This meeting is locked")
     if active is None:
-        _check_passcode(meeting, passcode, is_host=is_host, pwd=pwd)
-    if meeting.locked and not is_host and active is None:
-        raise HTTPException(status.HTTP_423_LOCKED, "This meeting is locked")
-    # As in Zoom, a scheduled meeting opens when the host starts it (even
-    # early), or at any time when "join before host" is on.
-    if meeting.type == "scheduled" and not is_host:
-        if meeting.status == "scheduled" and not meeting.join_anytime:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Please wait for the host to start this meeting")
-    if active is None:
-        admission = "admitted"
-        if meeting.waiting_room_enabled and not is_host:
-            admission = "waiting"
+        admission = "waiting" if waiting_enabled and not is_host else "admitted"
         db.add(
             Participant(
                 meeting_id=meeting.id,
@@ -396,17 +561,29 @@ def join_meeting(
                 display_name=display_name.strip(),
                 role="host" if is_host else "participant",
                 admission=admission,
+                passcode_hash=_passcode_fingerprint(meeting),
             )
         )
+    else:
+        active.display_name = display_name.strip()
+        active.role = "host" if is_host else "participant"
+        active.passcode_hash = _passcode_fingerprint(meeting)
+        if not live and not is_host and waiting_enabled:
+            active.admission = "waiting"
     if meeting.status == "scheduled" and (is_host or meeting.join_anytime):
         meeting.status = "live"
     db.commit()
     db.refresh(meeting)
-    return meeting, _is_waiting(db, meeting.id, user.id)
+    return meeting, _is_waiting(db, meeting.id, user.id, meeting.meeting_code)
 
 
 def leave_meeting(db: Session, user: User, raw_code: str) -> Meeting:
     meeting = get_meeting_by_code(db, raw_code)
+    # Leaving returns the meeting details, so it needs the same
+    # membership bar as reading them; otherwise any account could
+    # "leave" a meeting it never joined and read its description.
+    if meeting.host_id != user.id and not has_participated(db, meeting, user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Join this meeting first")
     active = db.scalar(
         select(Participant)
         .where(
@@ -487,15 +664,15 @@ def mark_disconnected(db: Session, meeting_id: int, user_id: int) -> None:
 
 
 def _ensure_member(db: Session, meeting: Meeting, user: User) -> None:
-    """Notes and feedback are for the host and people who joined."""
+    """Notes and feedback are for the host and people who were admitted.
+
+    A waiting-room row is not membership, and a removed participant
+    loses access at removal; past admitted participants keep it so
+    notes and feedback still work after leaving.
+    """
     if meeting.host_id == user.id:
         return
-    joined = db.scalar(
-        select(Participant.id).where(
-            Participant.meeting_id == meeting.id, Participant.user_id == user.id
-        )
-    )
-    if joined is None:
+    if not has_participated(db, meeting, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Join this meeting first")
 
 
@@ -512,6 +689,22 @@ def get_note(db: Session, user: User, raw_code: str) -> tuple[Meeting, MeetingNo
 
 def save_note(db: Session, user: User, raw_code: str, content: str, transcript: str) -> tuple[Meeting, MeetingNote]:
     meeting, note = get_note(db, user, raw_code)
+    # The host's notes permission is enforced here, not just by hiding
+    # the panel: the scheduled default applies before the room exists,
+    # the live room's toggle afterwards.
+    if meeting.host_id != user.id:
+        from app.services import signaling
+
+        room = signaling.registry.room(meeting.meeting_code)
+        notes_allowed = (
+            room.permissions.get("notes", True)
+            if room is not None
+            else bool(getattr(meeting, "notes_enabled", 1))
+        )
+        if not notes_allowed:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "The host has turned off My Notes"
+            )
     if note is None:
         note = MeetingNote(meeting_id=meeting.id, user_id=user.id)
         db.add(note)
@@ -536,10 +729,26 @@ def list_notes(db: Session, user: User) -> list[tuple[Meeting, MeetingNote]]:
 def add_feedback(db: Session, user: User, raw_code: str, rating: str, comment: str) -> MeetingFeedback:
     meeting = get_meeting_by_code(db, raw_code)
     _ensure_member(db, meeting, user)
+    existing = db.scalar(
+        select(MeetingFeedback).where(
+            MeetingFeedback.meeting_id == meeting.id,
+            MeetingFeedback.user_id == user.id,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "You already gave feedback for this meeting"
+        )
     feedback = MeetingFeedback(
         meeting_id=meeting.id, user_id=user.id, rating=rating, comment=comment.strip()
     )
     db.add(feedback)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "You already gave feedback for this meeting"
+        )
     db.refresh(feedback)
     return feedback
