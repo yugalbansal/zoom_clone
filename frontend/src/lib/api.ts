@@ -1,4 +1,13 @@
-import type { Meeting, Participant, User } from "./types";
+import type {
+  AvailabilityPollItem,
+  BookingPageItem,
+  ContactItem,
+  InviteMeeting,
+  Meeting,
+  Participant,
+  User,
+  WorkspaceConversation,
+} from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -32,6 +41,26 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export interface SchedulePayload {
+  title: string;
+  description: string;
+  start_time: string;
+  duration_minutes: number;
+  passcode_enabled?: boolean;
+  passcode?: string;
+  waiting_room?: boolean;
+  host_video_on?: boolean;
+  participant_video_on?: boolean;
+  chat_enabled?: boolean;
+  join_anytime?: boolean;
+  mute_on_entry?: boolean;
+  auto_record?: boolean;
+  invitees?: string;
+  recurrence?: string;
+  recurrence_every?: number;
+  recurrence_count?: number;
+}
+
 export const api = {
   me: () => request<User>("/api/auth/me"),
   demoLogin: () => request<User>("/api/auth/demo", { method: "POST" }),
@@ -46,31 +75,37 @@ export const api = {
       body: JSON.stringify({ name, email, password }),
     }),
   logout: () => request<{ detail: string }>("/api/auth/logout", { method: "POST" }),
+  logoutAll: () => request<User>("/api/auth/logout-all", { method: "POST" }),
+  updateProfile: (payload: { name?: string; phone?: string; timezone?: string; language?: string }) =>
+    request<User>("/api/auth/me", { method: "PATCH", body: JSON.stringify(payload) }),
 
   createInstantMeeting: () =>
     request<Meeting>("/api/meetings/instant", { method: "POST", body: JSON.stringify({}) }),
-  scheduleMeeting: (payload: {
-    title: string;
-    description: string;
-    start_time: string;
-    duration_minutes: number;
-  }) =>
+  scheduleMeeting: (payload: SchedulePayload) =>
     request<Meeting>("/api/meetings/schedule", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  updateMeeting: (code: string, payload: Partial<SchedulePayload>) =>
+    request<Meeting>(`/api/meetings/${code}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteMeeting: (code: string) =>
+    request<{ detail: string }>(`/api/meetings/${code}`, { method: "DELETE" }),
   upcomingMeetings: () => request<Meeting[]>("/api/meetings/upcoming"),
   recentMeetings: () => request<Meeting[]>("/api/meetings/recent"),
   getMeeting: (code: string) => request<Meeting>(`/api/meetings/${code}`),
-  joinMeeting: (code: string, displayName: string) =>
+  getInviteMeeting: (code: string) => request<InviteMeeting>(`/api/meetings/${code}/invite`),
+  joinMeeting: (code: string, displayName: string, passcode?: string) =>
     request<Meeting>(`/api/meetings/${code}/join`, {
       method: "POST",
-      body: JSON.stringify({ display_name: displayName }),
+      body: JSON.stringify({ display_name: displayName, passcode: passcode ?? "" }),
     }),
-  joinFromInvite: (code: string, displayName: string) =>
+  joinFromInvite: (code: string, displayName: string, passcode?: string) =>
     request<Meeting>(`/api/meetings/${code}/invite-join`, {
       method: "POST",
-      body: JSON.stringify({ display_name: displayName }),
+      body: JSON.stringify({ display_name: displayName, passcode: passcode ?? "" }),
     }),
   leaveMeeting: (code: string) =>
     request<Meeting>(`/api/meetings/${code}/leave`, { method: "POST" }),
@@ -78,6 +113,54 @@ export const api = {
     request<Meeting>(`/api/meetings/${code}/end`, { method: "POST" }),
   participants: (code: string) =>
     request<Participant[]>(`/api/meetings/${code}/participants`),
+
+  // Workspace (contacts + persistent chat)
+  listContacts: () => request<ContactItem[]>("/api/workspace/contacts"),
+  addContact: (name: string, email: string) =>
+    request<ContactItem>("/api/workspace/contacts", {
+      method: "POST",
+      body: JSON.stringify({ name, email }),
+    }),
+  deleteContact: (id: number) =>
+    request<{ detail: string }>(`/api/workspace/contacts/${id}`, { method: "DELETE" }),
+  listChats: () => request<WorkspaceConversation[]>("/api/workspace/chats"),
+  startChat: (peerName: string, peerEmail = "") =>
+    request<WorkspaceConversation>("/api/workspace/chats", {
+      method: "POST",
+      body: JSON.stringify({ peer_name: peerName, peer_email: peerEmail }),
+    }),
+  sendChatMessage: (conversationId: number, text: string) =>
+    request<{ id: number; sender: string; text: string; created_at: string }>(
+      `/api/workspace/chats/${conversationId}/messages`,
+      { method: "POST", body: JSON.stringify({ text }) },
+    ),
+
+  // Scheduler
+  listBookingPages: () => request<BookingPageItem[]>("/api/scheduler/booking-pages"),
+  createBookingPage: (payload: { name: string; kind?: string; duration_minutes?: number }) =>
+    request<BookingPageItem>("/api/scheduler/booking-pages", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getBookingPage: (slug: string) =>
+    request<BookingPageItem>(`/api/scheduler/booking-pages/${slug}`),
+  bookSlot: (slug: string, visitorName: string, startTime: string) =>
+    request<{ meeting_code: string; formatted_code: string; title: string; start_time: string }>(
+      `/api/scheduler/booking-pages/${slug}/book`,
+      { method: "POST", body: JSON.stringify({ visitor_name: visitorName, start_time: startTime }) },
+    ),
+  listPolls: () => request<AvailabilityPollItem[]>("/api/scheduler/polls"),
+  createPoll: (payload: { name: string; duration_minutes?: number; timezone?: string; slots: string[] }) =>
+    request<AvailabilityPollItem>("/api/scheduler/polls", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getPoll: (slug: string) => request<AvailabilityPollItem>(`/api/scheduler/polls/${slug}`),
+  answerPoll: (slug: string, responderName: string, chosenSlot: string) =>
+    request<{ detail: string }>(`/api/scheduler/polls/${slug}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ responder_name: responderName, chosen_slot: chosenSlot }),
+    }),
 };
 
 /**

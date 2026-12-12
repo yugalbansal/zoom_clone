@@ -11,6 +11,7 @@ interface AuthState {
   refreshSession: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   signup: (name: string, email: string, password: string) => Promise<void>;
+  demoLogin: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -29,20 +30,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSessionError("");
     pendingSession.current = (async () => {
       try {
-        try {
-          setUser(await api.me());
-        } catch (err) {
-          if (!(err instanceof ApiError) || err.status !== 401) throw err;
-          await api.demoLogin();
-          setUser(await api.me());
-        }
+        setUser(await api.me());
       } catch (err) {
+        // Strict production auth: never silently sign anyone in. A 401 just
+        // means "signed out"; pages decide whether to redirect to /login.
         setUser(null);
-        setSessionError(
-          err instanceof ApiError && err.status === 401
-            ? "The browser did not accept the demo session cookie."
-            : "Could not connect to the meeting server.",
-        );
+        if (!(err instanceof ApiError) || err.status !== 401) {
+          setSessionError("Could not connect to the meeting server.");
+        }
       } finally {
         setLoading(false);
         pendingSession.current = null;
@@ -63,15 +58,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSessionError("");
   }, []);
 
+  const demoLogin = useCallback(async () => {
+    setUser(await api.demoLogin());
+    setSessionError("");
+  }, []);
+
   const logout = useCallback(async () => {
     await api.logout();
-    // Return to the demo account so the dashboard stays usable, matching
-    // the brief's default-user assumption.
-    setUser(await api.demoLogin());
+    setUser(null);
+    setSessionError("");
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, sessionError, refreshSession, login, signup, logout }}>
+    <AuthContext.Provider value={{ user, loading, sessionError, refreshSession, login, signup, demoLogin, logout }}>
       {children}
     </AuthContext.Provider>
   );

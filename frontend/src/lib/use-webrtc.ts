@@ -21,15 +21,32 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { meetingSocketUrl } from "./api";
 import type { ChatMessage, RoomPeer } from "./types";
 
-// STUN lets a browser discover its public address so peers behind NAT can
-// reach it. There is deliberately no TURN server: TURN relays media for
-// networks where direct peer connections fail (strict/symmetric NAT,
-// some corporate firewalls), but it costs money to run, so some of those
-// networks will not connect. That trade-off is documented in the README.
-const ICE_SERVERS: RTCIceServer[] = [
+// TURN servers are configured as JSON in NEXT_PUBLIC_TURN_SERVERS. Because
+// this value ships to browsers, use time-limited credentials from your TURN
+// provider rather than a permanent shared secret.
+function configuredIceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
-];
+  ];
+  const raw = process.env.NEXT_PUBLIC_TURN_SERVERS;
+  if (!raw) return servers;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const server of parsed) {
+        if (server && typeof server === "object" && "urls" in server) {
+          servers.push(server as RTCIceServer);
+        }
+      }
+    }
+  } catch {
+    console.error("NEXT_PUBLIC_TURN_SERVERS must be a JSON array of RTCIceServer objects");
+  }
+  return servers;
+}
+
+const ICE_SERVERS = configuredIceServers();
 
 interface UseWebRtcOptions {
   code: string;
@@ -44,6 +61,11 @@ interface UseWebRtcOptions {
   onRemoved: (message: string) => void;
   onMeetingEnded: () => void;
   onError: (message: string) => void;
+  onWaiting?: () => void;
+  onAdmitted?: () => void;
+  onHandRaised?: (peerId: string, raised: boolean) => void;
+  onChatEnabled?: (enabled: boolean) => void;
+  onReaction?: (displayName: string, emoji: string) => void;
 }
 
 interface ServerPeer {
@@ -53,6 +75,8 @@ interface ServerPeer {
   role: "host" | "participant";
   muted: boolean;
   video_off: boolean;
+  hand_raised?: boolean;
+  admission?: "admitted" | "waiting";
 }
 
 function toRoomPeer(peer: ServerPeer): RoomPeer {
@@ -63,6 +87,8 @@ function toRoomPeer(peer: ServerPeer): RoomPeer {
     role: peer.role,
     muted: peer.muted,
     videoOff: peer.video_off,
+    handRaised: Boolean(peer.hand_raised),
+    admission: peer.admission ?? "admitted",
   };
 }
 
@@ -70,7 +96,12 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const [connected, setConnected] = useState(false);
   const [selfPeerId, setSelfPeerId] = useState<string | null>(null);
   const [selfRole, setSelfRole] = useState<"host" | "participant">("participant");
+  const [selfAdmission, setSelfAdmission] = useState<"admitted" | "waiting">("admitted");
+  const [chatEnabled, setChatEnabledState] = useState(true);
+  const [waitingRoom, setWaitingRoomState] = useState(false);
+  const [locked, setLocked] = useState(false);
   const [peers, setPeers] = useState<RoomPeer[]>([]);
+  const [waitingPeers, setWaitingPeers] = useState<RoomPeer[]>([]);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
 
   const socketRef = useRef<WebSocket | null>(null);
@@ -210,8 +241,13 @@ export function useWebRtc(options: UseWebRtcOptions) {
           setConnected(true);
           setSelfPeerId(message.peer_id as string);
           setSelfRole(message.role as "host" | "participant");
+          setSelfAdmission(message.admission as "admitted" | "waiting");
+          setWaitingRoomState(Boolean(message.waiting_room));
+          setLocked(Boolean(message.locked));
+          setChatEnabledState(Boolean(message.chat_enabled));
           const existing = (message.participants as ServerPeer[]).map(toRoomPeer);
           setPeers(existing);
+          setWaitingPeers(((message.waiting as ServerPeer[]) ?? []).map(toRoomPeer));
           // Existing peers offer to us (glare rule); just prepare a
           // connection for each so their offer has somewhere to land.
           existing.forEach((peer) => createConnection(peer.peerId));
@@ -220,6 +256,7 @@ export function useWebRtc(options: UseWebRtcOptions) {
         }
         case "peer-joined": {
           const peer = toRoomPeer(message.peer as ServerPeer);
+          setWaitingPeers(current => current.filter(item => item.peerId !== peer.peerId));
           setPeers((current) =>
             current.some((p) => p.peerId === peer.peerId) ? current : [...current, peer],
           );
@@ -228,9 +265,37 @@ export function useWebRtc(options: UseWebRtcOptions) {
           void negotiate(peer.peerId, connection);
           break;
         }
+        case "peer-waiting": {
+          const peer = toRoomPeer(message.peer as ServerPeer);
+          setWaitingPeers(current => current.some(item => item.peerId === peer.peerId) ? current : [...current, peer]);
+          break;
+        }
+        case "admitted": {
+          setSelfAdmission("admitted");
+          const existing = ((message.participants as ServerPeer[]) ?? []).map(toRoomPeer);
+          setPeers(existing);
+          existing.forEach(peer => createConnection(peer.peerId));
+          break;
+        }
+        case "waiting-room-changed":
+          setWaitingRoomState(Boolean(message.enabled));
+          break;
+        case "meeting-locked":
+          setLocked(Boolean(message.locked));
+          break;
+        case "chat-enabled":
+          setChatEnabledState(Boolean(message.enabled));
+          break;
+        case "hand-raised":
+          setPeers(current => current.map(peer => peer.peerId === message.peer_id ? { ...peer, handRaised: Boolean(message.raised) } : peer));
+          break;
+        case "reaction":
+          callbacks.onReaction?.(message.display_name as string, message.emoji as string);
+          break;
         case "peer-left":
         case "participant-removed":
           closePeer(message.peer_id as string);
+          setWaitingPeers(current => current.filter(peer => peer.peerId !== message.peer_id));
           break;
         case "offer": {
           const from = message.from as string;
@@ -372,13 +437,20 @@ export function useWebRtc(options: UseWebRtcOptions) {
   }, [options.muted, options.videoOff, sendMediaState]);
 
   const sendChat = useCallback(
-    (text: string) => send({ type: "chat", text }),
-    [send],
+    (text: string) => { if (chatEnabled) send({ type: "chat", text }); },
+    [chatEnabled, send],
   );
   const muteAll = useCallback(() => send({ type: "mute-all" }), [send]);
+  const setWaitingRoom = useCallback((enabled: boolean) => send({ type: "waiting-room", enabled }), [send]);
+  const setMeetingLocked = useCallback((enabled: boolean) => send({ type: "lock-meeting", enabled }), [send]);
+  const setChatPermission = useCallback((enabled: boolean) => { setChatEnabledState(enabled); send({ type: "chat-permission", enabled }); }, [send]);
+  const admitParticipant = useCallback((peerId: string) => send({ type: "admit-participant", peer_id: peerId }), [send]);
+  const raiseHand = useCallback((raised: boolean) => send({ type: "raise-hand", raised }), [send]);
+  const sendReaction = useCallback((emoji: string) => send({ type: "reaction", emoji }), [send]);
+  const removeWaitingPeer = useCallback((peerId: string) => setWaitingPeers(current => current.filter(peer => peer.peerId !== peerId)), []);
   const removeParticipant = useCallback(
-    (peerId: string) => send({ type: "remove-participant", peer_id: peerId }),
-    [send],
+    (peerId: string) => { send({ type: "remove-participant", peer_id: peerId }); removeWaitingPeer(peerId); },
+    [send, removeWaitingPeer],
   );
 
   /** Swap the outgoing video track between camera and screen share. */
@@ -398,10 +470,21 @@ export function useWebRtc(options: UseWebRtcOptions) {
     connected,
     selfPeerId,
     selfRole,
+    selfAdmission,
     peers,
+    waitingPeers,
+    waitingRoom,
+    locked,
+    chatEnabled,
     remoteStreams,
     sendChat,
     muteAll,
+    setWaitingRoom,
+    setMeetingLocked,
+    setChatPermission,
+    admitParticipant,
+    raiseHand,
+    sendReaction,
     removeParticipant,
     setScreenTrack,
   };
