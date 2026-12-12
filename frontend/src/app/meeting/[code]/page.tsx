@@ -27,8 +27,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [cameraError, setCameraError] = useState("");
-  const [muted, setMuted] = useState(false);
-  const [videoOff, setVideoOff] = useState(false);
+  const [muted, setMuted] = useState(() => typeof window !== "undefined" && sessionStorage.getItem("joinMuted") === "true");
+  const [videoOff, setVideoOff] = useState(() => typeof window !== "undefined" && sessionStorage.getItem("joinVideoOff") === "true");
   const [sharing, setSharing] = useState(false);
   const [displayName, setDisplayName] = useState("");
 
@@ -99,6 +99,13 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
         if (cancelled) {
           stream.getTracks().forEach((track) => track.stop());
           return;
+        }
+        // Honour the join page options: start muted / camera-off.
+        if (sessionStorage.getItem("joinMuted") === "true") {
+          stream.getAudioTracks().forEach((track) => (track.enabled = false));
+        }
+        if (sessionStorage.getItem("joinVideoOff") === "true") {
+          stream.getVideoTracks().forEach((track) => (track.enabled = false));
         }
         streamRef.current = stream;
         setLocalStream(stream);
@@ -195,8 +202,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   ];
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#12121c] text-white">
-      <header className="flex flex-wrap items-center gap-3 px-4 py-3">
+    <div className="flex h-screen flex-col bg-black text-white">
+      <header className="flex flex-wrap items-center gap-3 bg-black px-4 py-2.5">
         <span className="flex items-center gap-1.5 text-sm text-green-400">
           <ShieldCheck className="h-4 w-4" />
         </span>
@@ -226,7 +233,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       )}
 
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-        <main className="flex flex-1 items-center justify-center overflow-y-auto p-4">
+        <main className="flex flex-1 items-center justify-center overflow-y-auto bg-black p-3">
           <div
             className={`grid w-full max-w-5xl gap-3 ${
               room.peers.length === 0 ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"

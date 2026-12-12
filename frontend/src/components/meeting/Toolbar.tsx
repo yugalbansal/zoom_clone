@@ -1,10 +1,14 @@
 "use client";
 
+import { useState } from "react";
 import {
+  AppWindow,
   MessageSquare,
   Mic,
   MicOff,
   MonitorUp,
+  MoreHorizontal,
+  Smile,
   Users,
   Video,
   VideoOff,
@@ -24,6 +28,7 @@ interface ToolbarProps {
 }
 
 export default function Toolbar(props: ToolbarProps) {
+  const [placeholder, setPlaceholder] = useState("");
   const buttons = [
     {
       label: props.muted ? "Unmute" : "Mute",
@@ -50,10 +55,37 @@ export default function Toolbar(props: ToolbarProps) {
       onClick: props.onToggleShare,
       active: props.sharing,
     },
+    {
+      label: "Reactions",
+      icon: Smile,
+      onClick: () => setPlaceholder("Reactions are a placeholder in this clone."),
+      active: false,
+    },
+    {
+      label: "Apps",
+      icon: AppWindow,
+      onClick: () => setPlaceholder("Apps are a placeholder in this clone."),
+      active: false,
+    },
+    {
+      label: "More",
+      icon: MoreHorizontal,
+      onClick: () => setPlaceholder("More options are a placeholder in this clone."),
+      active: false,
+    },
   ];
 
   return (
-    <footer className="flex items-center justify-between gap-2 bg-[#1c1c28] px-2 py-2 sm:px-4">
+    <footer className="relative flex items-center justify-between gap-2 bg-[#1a1a1a] px-2 py-1.5 sm:px-4">
+      {placeholder && (
+        <button
+          type="button"
+          onClick={() => setPlaceholder("")}
+          className="absolute -top-11 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-white px-3.5 py-2 text-sm font-medium text-[#232333] shadow-xl"
+        >
+          {placeholder}
+        </button>
+      )}
       <div className="hidden w-24 sm:block" />
       <div className="flex flex-1 items-center justify-center gap-1 sm:gap-2">
         {buttons.map((button) => (
@@ -61,7 +93,7 @@ export default function Toolbar(props: ToolbarProps) {
             key={button.label}
             type="button"
             onClick={button.onClick}
-            className={`flex min-w-[60px] flex-col items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] hover:bg-white/10 sm:min-w-[76px] ${
+            className={`flex min-w-[56px] flex-col items-center gap-0.5 rounded-lg px-2 py-1.5 text-[11px] leading-tight hover:bg-white/10 sm:min-w-[72px] ${
               button.active ? "text-red-400" : "text-white"
             }`}
           >
@@ -73,7 +105,7 @@ export default function Toolbar(props: ToolbarProps) {
       <button
         type="button"
         onClick={props.onLeave}
-        className="rounded-lg bg-[#e02828] px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+        className="rounded-lg bg-[#e02828] px-5 py-2 text-sm font-semibold text-white hover:bg-[#c81e1e]"
       >
         Leave
       </button>

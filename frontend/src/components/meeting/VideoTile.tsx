@@ -28,7 +28,7 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal }: Vi
     .toUpperCase();
 
   return (
-    <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-xl bg-[#2b2b3a]">
+    <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg bg-[#1a1a1a] ring-1 ring-white/10">
       {stream && !videoOff ? (
         <video
           ref={videoRef}
@@ -38,11 +38,11 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal }: Vi
           className={`h-full w-full object-cover ${isLocal ? "-scale-x-100" : ""}`}
         />
       ) : (
-        <span className="flex h-20 w-20 items-center justify-center rounded-full bg-zoom-blue text-2xl font-semibold text-white">
+        <span className="flex h-24 w-24 items-center justify-center rounded-full bg-[#3a3a4a] text-3xl font-semibold text-white">
           {initials || "?"}
         </span>
       )}
-      <span className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded bg-black/60 px-2 py-0.5 text-xs text-white">
+      <span className="absolute bottom-0 left-0 flex items-center gap-1.5 bg-black/70 px-2.5 py-1 text-[13px] text-white">
         {muted && <MicOff className="h-3.5 w-3.5 text-red-400" />}
         {name}
         {isLocal ? " (You)" : ""}
