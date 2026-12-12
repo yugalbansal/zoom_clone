@@ -1,0 +1,139 @@
+"use client";
+
+import { useState } from "react";
+import Modal from "./Modal";
+import CopyInviteButton from "./CopyInviteButton";
+import { api, ApiError } from "@/lib/api";
+import type { Meeting } from "@/lib/types";
+
+interface ScheduleMeetingModalProps {
+  onClose: () => void;
+  onScheduled: () => void;
+}
+
+function defaultDateTime(): string {
+  const date = new Date(Date.now() + 60 * 60 * 1000);
+  date.setMinutes(0, 0, 0);
+  // datetime-local wants local time without a timezone suffix.
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:00`;
+}
+
+export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleMeetingModalProps) {
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [startTime, setStartTime] = useState(defaultDateTime);
+  const [duration, setDuration] = useState(30);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [created, setCreated] = useState<Meeting | null>(null);
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setError("");
+    if (!title.trim()) {
+      setError("Enter a meeting title.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const meeting = await api.scheduleMeeting({
+        title: title.trim(),
+        description: description.trim(),
+        start_time: new Date(startTime).toISOString(),
+        duration_minutes: duration,
+      });
+      setCreated(meeting);
+      onScheduled();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not schedule the meeting.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (created) {
+    return (
+      <Modal title="Meeting scheduled" onClose={onClose}>
+        <div className="flex flex-col gap-3 text-sm">
+          <p>
+            <span className="font-semibold">{created.title}</span> is in your Upcoming meetings.
+          </p>
+          <p className="text-zoom-grey">Meeting ID: {created.formatted_code}</p>
+          <div className="flex gap-2">
+            <CopyInviteButton meetingCode={created.meeting_code} />
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg bg-zoom-blue px-4 py-1.5 font-semibold text-white hover:bg-blue-700"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
+  const inputClass =
+    "rounded-lg border border-zoom-border px-3 py-2.5 font-normal outline-none focus:border-zoom-blue focus:ring-2 focus:ring-blue-100";
+
+  return (
+    <Modal title="Schedule Meeting" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <label className="flex flex-col gap-1.5 text-sm font-medium">
+          Title
+          <input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder="Team sync"
+            autoFocus
+            className={inputClass}
+          />
+        </label>
+        <label className="flex flex-col gap-1.5 text-sm font-medium">
+          Description <span className="font-normal text-zoom-grey">(optional)</span>
+          <textarea
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            rows={3}
+            className={inputClass}
+          />
+        </label>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label className="flex flex-col gap-1.5 text-sm font-medium">
+            Date and time
+            <input
+              type="datetime-local"
+              value={startTime}
+              onChange={(event) => setStartTime(event.target.value)}
+              className={inputClass}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-sm font-medium">
+            Duration
+            <select
+              value={duration}
+              onChange={(event) => setDuration(Number(event.target.value))}
+              className={inputClass}
+            >
+              {[15, 30, 45, 60, 90, 120].map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {minutes} minutes
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+        <button
+          type="submit"
+          disabled={submitting}
+          className="rounded-lg bg-zoom-blue py-2.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+        >
+          {submitting ? "Scheduling…" : "Schedule"}
+        </button>
+      </form>
+    </Modal>
+  );
+}
