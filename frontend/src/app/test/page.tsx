@@ -87,11 +87,18 @@ export default function TestAudioVideoPage() {
       oscillator.stop(context.currentTime + index * 0.35 + 0.34);
     });
     setSpeakerPlaying(true);
-    setTimeout(() => {
+    const timer = window.setTimeout(() => {
       setSpeakerPlaying(false);
       void context.close();
     }, 900);
+    return () => window.clearTimeout(timer);
   }
+
+  useEffect(() => {
+    const refresh = () => { void navigator.mediaDevices.enumerateDevices().then(devices => { setCameras(devices.filter(d => d.kind === "videoinput")); setMicrophones(devices.filter(d => d.kind === "audioinput")); }).catch(() => undefined); };
+    navigator.mediaDevices?.addEventListener?.("devicechange", refresh);
+    return () => navigator.mediaDevices?.removeEventListener?.("devicechange", refresh);
+  }, []);
 
   const select = "mt-1 h-10 w-full rounded-xl border border-[#b9bac8] bg-white px-3 text-sm";
 

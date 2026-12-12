@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ThumbsDown, ThumbsUp, X } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 
@@ -13,6 +13,9 @@ export default function MeetingFeedback() {
   const [rating, setRating] = useState<"good" | "bad" | null>(null);
   const [comment, setComment] = useState("");
   const [status, setStatus] = useState("");
+  const [sending, setSending] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(() => () => { if (timerRef.current) window.clearTimeout(timerRef.current); }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -28,15 +31,18 @@ export default function MeetingFeedback() {
   if (!code) return null;
 
   async function submit(choice: "good" | "bad") {
-    if (!code) return;
+    if (!code || sending) return;
     setRating(choice);
     if (choice === "bad" && !comment.trim()) return;
+    setSending(true);
     try {
       await api.sendFeedback(code, choice, comment);
       setStatus("Thanks for your feedback!");
-      setTimeout(() => setCode(null), 1500);
+      timerRef.current = window.setTimeout(() => setCode(null), 1500);
     } catch (err) {
-      setStatus(err instanceof ApiError ? err.message : "Could not send feedback.");
+      setStatus(err instanceof ApiError && err.status === 409 ? "Feedback already recorded. Thanks!" : err instanceof ApiError ? err.message : "Could not send feedback.");
+    } finally {
+      setSending(false);
     }
   }
 
@@ -54,7 +60,7 @@ export default function MeetingFeedback() {
             <label className="block text-sm">What went wrong?
               <textarea required autoFocus value={comment} maxLength={1000} onChange={event => setComment(event.target.value)} rows={3} className="mt-1 w-full rounded-lg border border-zoom-border p-2 text-sm outline-none focus:border-zoom-blue" />
             </label>
-            <button type="submit" disabled={!comment.trim()} className="w-full rounded-lg bg-zoom-blue py-2 text-sm font-semibold text-white disabled:opacity-50">Submit</button>
+            <button type="submit" disabled={!comment.trim() || sending} className="w-full rounded-lg bg-zoom-blue py-2 text-sm font-semibold text-white disabled:opacity-50">{sending ? "Sending…" : "Submit"}</button>
           </form>}
         </>}
       </section>

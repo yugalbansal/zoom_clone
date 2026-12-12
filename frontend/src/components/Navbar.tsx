@@ -18,13 +18,13 @@ const hostOptions: { label: string; mode: HostMode }[] = [
 
 const webAppLinks = [
   { label: "Home", href: "/wc/home", icon: Home },
-  { label: "Chat", href: "", icon: MessageSquare },
+  { label: "Chat", href: "/chat", icon: MessageSquare },
   { label: "Phone", href: "", icon: Phone },
   { label: "Meetings", href: "/dashboard#upcoming", icon: Video },
   { label: "Hub", href: "", icon: LayoutGrid, badge: "NEW" },
   { label: "Canvas", href: "", icon: FileText },
-  { label: "Contacts", href: "", icon: Contact },
-  { label: "Whiteboards", href: "", icon: PanelTop },
+  { label: "Contacts", href: "/contacts", icon: Contact },
+  { label: "Whiteboards", href: "/notes", icon: PanelTop },
 ];
 
 const row = "flex min-h-9 w-full items-center gap-2 whitespace-nowrap rounded-md px-3 text-left text-sm font-normal hover:bg-blue-50 focus-visible:bg-blue-50 disabled:opacity-50";
@@ -90,7 +90,7 @@ export default function Navbar({ onSettings, onSchedule, onHost, compact = false
     <header className="sticky top-0 z-40 bg-white">
       {!compact && <nav aria-label="Support and sales" className="zoom-portal-utility hidden min-h-10 items-center justify-end gap-5 px-6 text-sm text-white md:flex">
         <Link href="/dashboard" className="inline-flex items-center gap-1.5"><Search size={18} aria-hidden /> Search</Link>
-        <Link href="/support">Support</Link><Link href="tel:0008000503335">0008000503335</Link>
+        <Link href="/support">Support</Link>
         <Link href="/support">Contact Sales</Link><Link href="/support">Request a Demo</Link>
       </nav>}
       <div className="flex h-16 items-center gap-4 border-b border-zoom-border px-4 sm:px-6">

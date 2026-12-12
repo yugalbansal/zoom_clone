@@ -28,9 +28,15 @@ export default function DashboardPage() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [showCalendarNotice, setShowCalendarNotice] = useState(true);
-  const [clock, setClock] = useState(() => new Date());
+  // Start null so server and first client render match; the clock
+  // fills in after mount. The selected calendar day is separate
+  // state so the 30-second tick never undoes prev/next navigation.
+  const [clock, setClock] = useState<Date | null>(null);
+  const [selectedDay, setSelectedDay] = useState<Date | null>(null);
 
   useEffect(() => {
+    setClock(new Date());
+    setSelectedDay(new Date());
     const timer = window.setInterval(() => setClock(new Date()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
@@ -60,8 +66,8 @@ export default function DashboardPage() {
   }, [router, starting, user]);
 
   const initials = user?.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase() ?? "DU";
-  const formattedTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(clock);
-  const formattedDate = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(clock);
+  const formattedTime = clock ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(clock) : "--:--";
+  const formattedDate = clock ? new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(clock) : "";
 
   return (
     <div className="flex h-dvh min-h-[620px] flex-col overflow-hidden bg-zoom-work-bg text-zoom-work-ink">
@@ -79,7 +85,7 @@ export default function DashboardPage() {
         <button type="button" aria-label="Notifications" className="hidden rounded-full p-2 text-zoom-work-muted hover:bg-slate-100 sm:block"><Bell size={18}/></button>
         <div className="relative">
           <button type="button" aria-label="Profile" aria-expanded={profileOpen} onClick={() => setProfileOpen(v => !v)} className="relative grid size-9 place-items-center rounded-full bg-blue-100 text-xs font-semibold text-blue-800">{initials}<span className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-white bg-green-500"/></button>
-          {profileOpen && <div className="absolute right-0 top-11 z-30 w-56 rounded-xl border border-slate-200 bg-white p-3 text-sm shadow-xl"><p className="truncate font-medium">{user?.name ?? "Demo User"}</p><p className="mb-2 truncate text-xs text-slate-500">{user?.email ?? "Local workspace"}</p><button onClick={() => { setProfileOpen(false); setModal("settings"); }} className="w-full rounded-lg px-2 py-2 text-left hover:bg-slate-50">Settings</button><button onClick={async () => { await logout(); router.push("/"); }} className="w-full rounded-lg px-2 py-2 text-left hover:bg-slate-50">Sign out</button></div>}
+          {profileOpen && <div className="absolute right-0 top-11 z-30 w-56 rounded-xl border border-slate-200 bg-white p-3 text-sm shadow-xl"><p className="truncate font-medium">{user?.name ?? "Demo User"}</p><p className="mb-2 truncate text-xs text-slate-500">{user?.email ?? "Local workspace"}</p><button onClick={() => { setProfileOpen(false); setModal("settings"); }} className="w-full rounded-lg px-2 py-2 text-left hover:bg-slate-50">Settings</button><button onClick={async () => { try { await logout(); } catch { /* session already gone */ } router.push("/"); }} className="w-full rounded-lg px-2 py-2 text-left hover:bg-slate-50">Sign out</button></div>}
         </div>
       </header>
 
@@ -88,7 +94,7 @@ export default function DashboardPage() {
           {rail.map(({ label, href, Icon }, index) => <Link key={label} href={href} aria-current={index === 0 ? "page" : undefined} className={`flex h-[58px] w-[64px] flex-col items-center justify-center gap-1 rounded-xl text-[11px] ${index === 0 ? "bg-white text-slate-800" : "text-zoom-work-muted hover:bg-white/70"}`}><Icon size={19} strokeWidth={1.8}/>{label}</Link>)}
           <div className="relative mt-0.5 w-full">
             <button type="button" onClick={() => setShowMore(v => !v)} aria-expanded={showMore} className={`mx-auto flex h-[58px] w-[64px] flex-col items-center justify-center gap-1 rounded-xl text-[11px] ${showMore ? "bg-white" : "text-zoom-work-muted hover:bg-white/70"}`}><Ellipsis size={20}/>More</button>
-            {showMore && <div className="absolute left-[68px] top-0 z-20 grid w-[220px] grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">{["Scheduler", "Hub", "Canvas", "Paper", "Sheets", "Slides", "Whiteboards", "Clips", "Tasks"].map(item => <button key={item} onClick={() => setShowMore(false)} className="rounded-lg px-1 py-3 text-[11px] hover:bg-blue-50">{item}</button>)}</div>}
+            {showMore && <div className="absolute left-[68px] top-0 z-20 grid w-[220px] grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">{([["Scheduler", "/scheduler"], ["Notes", "/notes"], ["Meetings", "/meetings"], ["Test", "/test"], ["Profile", "/profile"], ["Support", "/support"]] as const).map(([item, href]) => <Link key={item} href={href} onClick={() => setShowMore(false)} className="rounded-lg px-1 py-3 text-center text-[11px] hover:bg-blue-50">{item}</Link>)}</div>}
           </div>
           <button type="button" onClick={() => setModal("settings")} className="mt-auto flex h-[58px] w-[64px] flex-col items-center justify-center gap-1 rounded-xl text-[11px] text-zoom-work-muted hover:bg-white/70"><Settings size={19}/>Settings</button>
         </aside>
@@ -114,8 +120,8 @@ export default function DashboardPage() {
 
               <section aria-label="Calendar overview" className="mt-4 w-full overflow-hidden rounded-xl border border-zoom-work-line">
                 {showCalendarNotice && <div className="flex min-h-[70px] items-center gap-3 border-b border-blue-200 bg-blue-50/40 px-4 py-3 text-sm"><span className="grid size-5 shrink-0 place-items-center rounded-full border border-zoom-link-blue text-zoom-link-blue">i</span><p className="flex-1 text-left">You haven’t connected your calendar yet. <button type="button" onClick={() => router.push("/calendar")} className="text-zoom-link-blue">Connect now</button> to manage all your meetings and events in one place.</p><button type="button" aria-label="Dismiss calendar message" onClick={() => setShowCalendarNotice(false)} className="px-1 text-slate-500">×</button></div>}
-                <div className="flex items-center justify-center gap-1 border-b border-zoom-work-line py-4 text-sm font-medium"><span>Today, {new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric"}).format(clock)}</span><ChevronDown size={14}/></div>
-                <div className="flex items-center gap-4 px-4 py-3 text-sm text-zoom-work-muted"><button type="button" onClick={() => setClock(new Date())} className="rounded-full border border-slate-300 px-3 py-1">Today</button><button type="button" aria-label="Previous day" onClick={() => setClock(value => new Date(value.getTime()-86400000))}><ChevronLeft size={17}/></button><button type="button" aria-label="Next day" onClick={() => setClock(value => new Date(value.getTime()+86400000))}><ChevronRight size={17}/></button><button type="button" onClick={() => router.push("/calendar")} className="ml-auto rounded px-2 py-1 hover:bg-slate-100"><Ellipsis size={18}/></button></div>
+                <div className="flex items-center justify-center gap-1 border-b border-zoom-work-line py-4 text-sm font-medium"><span>{selectedDay ? new Intl.DateTimeFormat(undefined,{weekday:"short",month:"short",day:"numeric"}).format(selectedDay) : "Today"}</span><ChevronDown size={14}/></div>
+                <div className="flex items-center gap-4 px-4 py-3 text-sm text-zoom-work-muted"><button type="button" onClick={() => setSelectedDay(new Date())} className="rounded-full border border-slate-300 px-3 py-1">Today</button><button type="button" aria-label="Previous day" onClick={() => setSelectedDay(value => new Date((value ?? new Date()).getTime()-86400000))}><ChevronLeft size={17}/></button><button type="button" aria-label="Next day" onClick={() => setSelectedDay(value => new Date((value ?? new Date()).getTime()+86400000))}><ChevronRight size={17}/></button><button type="button" onClick={() => router.push("/calendar")} className="ml-auto rounded px-2 py-1 hover:bg-slate-100"><Ellipsis size={18}/></button></div>
               </section>
             </section>
           </div>
@@ -128,5 +134,16 @@ export default function DashboardPage() {
 
 function SettingsModal({ onClose }: { onClose: () => void }) {
   const [section, setSection] = useState("General");
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-3" onClick={onClose}><section role="dialog" aria-modal="true" aria-label="Settings" onClick={e => e.stopPropagation()} className="flex h-[min(620px,90vh)] w-full max-w-[820px] flex-col overflow-hidden rounded-lg bg-white shadow-2xl"><header className="flex h-14 items-center justify-between border-b px-5"><h2 className="text-xl">Settings</h2><button onClick={onClose} aria-label="Close settings" className="text-2xl leading-none">×</button></header><div className="flex min-h-0 flex-1"><nav className="w-[150px] shrink-0 border-r p-3">{["General", "Audio", "Video", "Chat", "My account"].map(name => <button key={name} onClick={() => setSection(name)} className={`mb-1 w-full rounded-lg px-3 py-2 text-left text-sm ${section === name ? "bg-blue-600 text-white" : "hover:bg-slate-100"}`}>{name}</button>)}</nav><div className="flex-1 p-6"><h3 className="mb-4 font-semibold">{section}</h3>{section === "General" ? <><h4 className="mb-2 font-medium">Navigation</h4><p className="mb-6 text-sm text-slate-500">Drag items to reorder the toolbar.</p><label className="flex items-center justify-between border-t py-4 text-sm">Always join from browser<input type="checkbox" className="accent-blue-600" /></label><p className="text-xs text-slate-500">Skip the desktop app prompt and join meetings directly in this browser.</p><label className="mt-5 flex items-center gap-2 text-sm"><input type="checkbox" />Automatically receive a call when a scheduled meeting starts</label></> : <p className="text-sm text-slate-600">{section} preferences for this browser are ready to configure.</p>}</div></div></section></div>;
+  const [prefs, setPrefs] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    try { setPrefs(JSON.parse(localStorage.getItem("zc:settings") ?? "{}") as Record<string, boolean>); } catch { setPrefs({}); }
+  }, []);
+  function setPref(key: string, value: boolean) {
+    setPrefs(current => {
+      const next = { ...current, [key]: value };
+      try { localStorage.setItem("zc:settings", JSON.stringify(next)); } catch { /* storage unavailable */ }
+      return next;
+    });
+  }
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-3" onClick={onClose}><section role="dialog" aria-modal="true" aria-label="Settings" onClick={e => e.stopPropagation()} className="flex h-[min(620px,90vh)] w-full max-w-[820px] flex-col overflow-hidden rounded-lg bg-white shadow-2xl"><header className="flex h-14 items-center justify-between border-b px-5"><h2 className="text-xl">Settings</h2><button onClick={onClose} aria-label="Close settings" className="text-2xl leading-none">×</button></header><div className="flex min-h-0 flex-1"><nav className="w-[150px] shrink-0 border-r p-3">{["General", "Audio", "Video", "Chat", "My account"].map(name => <button key={name} onClick={() => setSection(name)} className={`mb-1 w-full rounded-lg px-3 py-2 text-left text-sm ${section === name ? "bg-blue-600 text-white" : "hover:bg-slate-100"}`}>{name}</button>)}</nav><div className="flex-1 p-6"><h3 className="mb-4 font-semibold">{section}</h3>{section === "General" ? <><h4 className="mb-2 font-medium">Navigation</h4><p className="mb-6 text-sm text-slate-500">Drag items to reorder the toolbar.</p><label className="flex items-center justify-between border-t py-4 text-sm">Always join from browser<input type="checkbox" checked={prefs.joinFromBrowser ?? true} onChange={event => setPref("joinFromBrowser", event.target.checked)} className="accent-blue-600" /></label><p className="text-xs text-slate-500">Skip the desktop app prompt and join meetings directly in this browser.</p><label className="mt-5 flex items-center gap-2 text-sm"><input type="checkbox" checked={prefs.autoCall ?? false} onChange={event => setPref("autoCall", event.target.checked)} />Automatically receive a call when a scheduled meeting starts</label><p className="mt-3 text-xs text-slate-500">Preferences are saved in this browser.</p></> : <p className="text-sm text-slate-600">{section} preferences for this browser are ready to configure.</p>}</div></div></section></div>;
 }

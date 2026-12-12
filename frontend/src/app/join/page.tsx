@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { invitePwdFromInput, normaliseCodeInput } from "@/lib/format";
+import { formatDateTime, invitePwdFromInput, normaliseCodeInput, parseMeetingTime } from "@/lib/format";
 import type { InviteMeeting } from "@/lib/types";
 
 const inputClass = "h-10 w-full rounded-xl border border-[#b9bac8] px-4 outline-none transition placeholder:text-[#747487] focus:border-zoom-blue";
@@ -38,13 +38,18 @@ function JoinForm() {
       setError("Enter a valid 11-digit meeting ID or paste an invite link.");
       return;
     }
-    const linkPwd = invitePwdFromInput(raw);
-    if (linkPwd) setPwd(linkPwd);
+    // Always re-derive the token from this input so a token from a
+    // previous code never carries over to a different meeting.
+    setPwd(invitePwdFromInput(raw));
     setSubmitting(true);
     try {
       const found = await api.getInviteMeeting(code);
       if (found.status === "ended") {
         setError("This meeting has ended.");
+        return;
+      }
+      if (found.status === "scheduled" && parseMeetingTime(found.start_time).getTime() > Date.now()) {
+        setError(`This meeting hasn't started yet. It starts ${formatDateTime(found.start_time)}.`);
         return;
       }
       setCodeInput(code);
@@ -57,12 +62,26 @@ function JoinForm() {
     }
   }, []);
 
+  // Scrub the invite token from the address bar once read, so it
+  // does not linger in history, screenshots or shared links.
+  useEffect(() => {
+    if (searchParams.get("pwd")) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("pwd");
+      window.history.replaceState(window.history.state, "", url.toString());
+    }
+  }, [searchParams]);
+
   // Opening an invite link goes straight to the name step, as in Zoom.
+  // Pass the token through lookUp as part of the input: lookUp derives
+  // the pwd from its argument, so a bare code would clear the token
+  // the link arrived with.
   useEffect(() => {
     const code = searchParams.get("code");
     if (code && !autoLookup.current) {
       autoLookup.current = true;
-      void lookUp(code);
+      const linkPwd = searchParams.get("pwd");
+      void lookUp(linkPwd ? `/j/${code}?pwd=${encodeURIComponent(linkPwd)}` : code);
     }
   }, [searchParams, lookUp]);
 
