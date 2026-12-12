@@ -189,7 +189,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
       </div>
 
       <footer className="border-t border-[#e6e6eb] px-6 py-4 text-center text-xs text-[#747487]">
-        Zoom clone built as a full-stack take-home.
+        Unofficial Zoom clone built for an educational assignment. Not affiliated with or endorsed by Zoom Video Communications, Inc. This is not the real Zoom website.
       </footer>
     </main>
   );

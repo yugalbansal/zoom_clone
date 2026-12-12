@@ -537,7 +537,7 @@ export default function LandingPage() {
         </div>
         <div className="border-t border-white/10">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-blue-200/70 sm:px-6">
-            <span>Zoom clone built as a full-stack take-home. Original visuals throughout.</span>
+            <span>Unofficial Zoom clone built for an educational assignment. Not affiliated with or endorsed by Zoom Video Communications, Inc. This is not the real Zoom website.</span>
             <span className="flex gap-5">
               <Link href="#support" className="hover:text-white">Privacy</Link>
               <Link href="#support" className="hover:text-white">Terms</Link>
