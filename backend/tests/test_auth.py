@@ -1,0 +1,51 @@
+def test_signup_login_and_me(client):
+    response = client.post(
+        "/api/auth/signup",
+        json={"name": "Test User", "email": "test@example.com", "password": "Password@1"},
+    )
+    assert response.status_code == 201
+    assert response.json()["email"] == "test@example.com"
+    # The session cookie must be httpOnly so page scripts cannot read it.
+    assert "httponly" in response.headers["set-cookie"].lower()
+
+    assert client.get("/api/auth/me").json()["name"] == "Test User"
+
+    client.post("/api/auth/logout")
+    assert client.get("/api/auth/me").status_code == 401
+
+    response = client.post(
+        "/api/auth/login",
+        json={"email": "test@example.com", "password": "Password@1"},
+    )
+    assert response.status_code == 200
+
+
+def test_signup_rejects_duplicate_email(client):
+    payload = {"name": "Test User", "email": "dup@example.com", "password": "Password@1"}
+    assert client.post("/api/auth/signup", json=payload).status_code == 201
+    assert client.post("/api/auth/signup", json=payload).status_code == 409
+
+
+def test_login_rejects_wrong_password(client):
+    client.post(
+        "/api/auth/signup",
+        json={"name": "Test User", "email": "test@example.com", "password": "Password@1"},
+    )
+    client.post("/api/auth/logout")
+    response = client.post(
+        "/api/auth/login",
+        json={"email": "test@example.com", "password": "wrong-password"},
+    )
+    assert response.status_code == 401
+
+
+def test_demo_login_gives_seeded_user(client):
+    response = client.post("/api/auth/demo")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["email"] == "demo@zoomclone.app"
+    assert body["is_demo"] is True
+
+
+def test_me_requires_authentication(client):
+    assert client.get("/api/auth/me").status_code == 401
