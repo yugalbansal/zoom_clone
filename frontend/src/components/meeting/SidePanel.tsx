@@ -1,0 +1,109 @@
+"use client";
+
+import { useState } from "react";
+import { Send, X } from "lucide-react";
+import type { Participant } from "@/lib/types";
+
+export interface ChatMessage {
+  id: number;
+  sender: string;
+  text: string;
+}
+
+interface SidePanelProps {
+  kind: "participants" | "chat";
+  participants: Participant[];
+  messages: ChatMessage[];
+  onSendMessage: (text: string) => void;
+  onClose: () => void;
+}
+
+export default function SidePanel({
+  kind,
+  participants,
+  messages,
+  onSendMessage,
+  onClose,
+}: SidePanelProps) {
+  const [draft, setDraft] = useState("");
+
+  function send(event: React.FormEvent) {
+    event.preventDefault();
+    if (!draft.trim()) return;
+    onSendMessage(draft.trim());
+    setDraft("");
+  }
+
+  return (
+    <aside className="flex w-full shrink-0 flex-col bg-white text-zoom-dark sm:w-80">
+      <div className="flex items-center justify-between border-b border-zoom-border px-4 py-3">
+        <h2 className="font-semibold">
+          {kind === "participants" ? `Participants (${participants.length})` : "Meeting chat"}
+        </h2>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close panel"
+          className="rounded-full p-1.5 text-zoom-grey hover:bg-zoom-light"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+
+      {kind === "participants" ? (
+        <ul className="flex-1 overflow-y-auto px-4 py-3">
+          {participants.map((participant) => (
+            <li key={participant.id} className="flex items-center gap-3 py-2">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-zoom-blue text-sm font-semibold text-white">
+                {participant.display_name.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-medium">
+                  {participant.display_name}
+                </span>
+                <span className="block text-xs capitalize text-zoom-grey">
+                  {participant.role}
+                </span>
+              </span>
+            </li>
+          ))}
+          {participants.length === 0 && (
+            <li className="py-6 text-center text-sm text-zoom-grey">No one has joined yet.</li>
+          )}
+        </ul>
+      ) : (
+        <>
+          <div className="flex-1 overflow-y-auto px-4 py-3">
+            {messages.length === 0 ? (
+              <p className="py-6 text-center text-sm text-zoom-grey">
+                Messages you send in this meeting will appear here.
+              </p>
+            ) : (
+              messages.map((message) => (
+                <div key={message.id} className="py-1.5 text-sm">
+                  <span className="font-semibold">{message.sender}: </span>
+                  <span>{message.text}</span>
+                </div>
+              ))
+            )}
+          </div>
+          <form onSubmit={send} className="flex gap-2 border-t border-zoom-border p-3">
+            <input
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder="Type a message"
+              className="min-w-0 flex-1 rounded-lg border border-zoom-border px-3 py-2 text-sm outline-none focus:border-zoom-blue"
+            />
+            <button
+              type="submit"
+              aria-label="Send message"
+              className="rounded-lg bg-zoom-blue px-3 text-white hover:bg-blue-700"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          </form>
+        </>
+      )}
+    </aside>
+  );
+}
