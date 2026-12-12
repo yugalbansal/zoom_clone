@@ -41,9 +41,33 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   exits only the current participant; “End Meeting for All” is a separate,
   host-only action that closes the room and returns to Home.
 - **Authentication** — signup/login with email and password (bcrypt),
-  JWT session in an httpOnly cookie, logout, and revoke-all-sessions.
-  Authentication is strict; visitors can choose the explicit demo login.
-  Account data is scoped to the signed-in user.
+  JWT session (httpOnly cookie plus the same token as a Bearer header for
+  browsers that block cross-site cookies), logout, and revoke-all-sessions.
+  As the brief asks, a default user is signed in automatically; after an
+  explicit sign-out the login page is shown instead. Account data is scoped
+  to the signed-in user.
+- **Live captions** — More > Show Captions transcribes each person's own
+  microphone with the browser speech API (Chrome/Edge) and shares the text
+  with the room over the socket.
+- **Whiteboard** — More > Whiteboards opens a shared canvas (pen colours,
+  eraser, host clear, save as PNG). Strokes are kept per room in memory so
+  late joiners see the same board.
+- **Breakout rooms** — the host creates rooms, assigns people (automatic or
+  manual), opens/closes them, joins any room and broadcasts a message. Media
+  and chat are scoped per room.
+- **Participant permissions** — unmute self, start video, rename self,
+  screen share (one or many sharers), whiteboard, captions, My Notes and AI
+  features, enforced on the server. Per-person menu: mute, ask to start
+  video, rename, make co-host, remove.
+- **My Notes** — personal notes per meeting, autosaved to SQLite with the
+  caption transcript, shown again on the meeting's details page.
+- **Zoom AI panel** — an on-device extractive summary, next steps and the
+  questions asked, built from captions and chat (no external AI service).
+- **Add to calendar** — Google Calendar link and `.ics` download for
+  scheduled meetings.
+- **Test Audio and Video** (`/test`) and **Support** (`/support`) pages.
+- **Post-meeting feedback** — ticking "Give feedback" when ending shows a
+  thumbs up/down prompt that is stored in the database.
 - **Seed data** — realistic sample users and meetings, inserted on backend
   startup only when the database is empty.
 - **Responsive** — desktop first, with tablet and mobile layouts.
@@ -112,6 +136,10 @@ erDiagram
     users ||--o{ meetings : hosts
     users ||--o{ participants : "joins as"
     meetings ||--o{ participants : has
+    meetings ||--o{ meeting_notes : has
+    users ||--o{ meeting_notes : writes
+    meetings ||--o{ meeting_feedback : receives
+    users ||--o{ meeting_feedback : gives
 
     users {
         int id PK
@@ -138,10 +166,34 @@ erDiagram
         int user_id FK "nullable for guests"
         string display_name
         string role "host | participant"
+        string admission "admitted | waiting"
         datetime joined_at
         datetime left_at "null while in meeting"
     }
+    meeting_notes {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        text content
+        text transcript
+        datetime updated_at
+    }
+    meeting_feedback {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        string rating "good | bad"
+        text comment
+        datetime created_at
+    }
 ```
+
+`meeting_notes` is unique per (meeting, user). The meetings table also
+stores the schedule options (passcode, waiting room, mute on entry, lock,
+recurrence parent and rule, invitees). Workplace tables (`contacts`,
+`chat_conversations`, `chat_messages`, `booking_pages`,
+`availability_polls`, `poll_responses`) each belong to a user. SQLite runs
+with `PRAGMA foreign_keys=ON` and WAL journaling.
 
 Upcoming = scheduled meetings in the future hosted by the current user.
 Recent = meetings the user hosted that have ended, plus meetings they joined.
@@ -150,7 +202,7 @@ Recent = meetings the user hosted that have ended, plus meetings they joined.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| GET | `/api/health` | Health check |
+| GET/HEAD | `/api/health` | Health and database check (used by the keep-alive ping) |
 | POST | `/api/auth/signup` | Create account, start session |
 | POST | `/api/auth/login` | Log in |
 | POST | `/api/auth/demo` | Log in as the seeded demo user |
@@ -168,6 +220,9 @@ Recent = meetings the user hosted that have ended, plus meetings they joined.
 | POST | `/api/meetings/{code}/leave` | Leave the current participant session |
 | POST | `/api/meetings/{code}/end` | Host-only end for all participants |
 | GET | `/api/meetings/{code}/participants` | Active participants |
+| GET/PUT | `/api/meetings/{code}/notes` | Read or save my notes and transcript |
+| GET | `/api/meetings/notes` | All my saved meeting notes |
+| POST | `/api/meetings/{code}/feedback` | Post-meeting rating |
 | GET/POST | `/api/scheduler/booking-pages` | Manage local booking pages |
 | POST | `/api/scheduler/booking-pages/{slug}/book` | Create a public booking |
 | GET/POST | `/api/scheduler/polls` | Manage availability polls and responses |
@@ -235,7 +290,8 @@ Frontend (`frontend/.env.local`):
 
 ## Demo login and seed data
 
-- Demo account: `demo@zoomclone.app` / `Demo@1234` (available only through the explicit demo login action).
+- Default user: `demo@zoomclone.app` / `Demo@1234`. It is signed in
+  automatically for new visitors, and is also on the login page.
 - Also seeded: Priya Sharma (`priya@example.com`) and Arjun Mehta
   (`arjun@example.com`), two upcoming meetings, and recent meetings
   including one the demo user joined but did not host.
@@ -266,8 +322,40 @@ have its URL for the frontend config.
    `https://your-backend.up.railway.app`. Check
    `https://your-backend.up.railway.app/api/health` returns `{"status":"ok"}`.
 
-SQLite on Railway lives on ephemeral disk unless you attach a volume and
-point `DATABASE_URL` at it. Without a volume, data resets on redeploy.
+`backend/railway.json` sets the start command, the `/api/health`
+health check and the restart policy, so Railway needs no extra build
+settings.
+
+#### Keeping SQLite on Railway
+
+1. In the backend service, open **Settings > Volumes** (or right-click the
+   service > Attach volume) and mount a volume at `/data`. The Free plan
+   includes one 0.5 GB volume, which is plenty for this app.
+2. Set `DATABASE_URL=sqlite:////data/zoom_clone.db` (four slashes: an
+   absolute path). The backend creates the folder, tables and seed data on
+   first boot, and migrations on later boots are additive and idempotent.
+3. Redeploys and restarts keep the data because it lives on the volume, not
+   in the container. Keep the service at one replica: SQLite and the
+   in-memory meeting rooms belong to a single process.
+
+#### Keeping the service awake
+
+On the Free plan Railway sleeps a service after 5 to 10 minutes without
+traffic and wakes it on the next request. Sleeping never loses data (the
+database is on the volume); it only adds a cold start of a few seconds.
+An open meeting keeps the service awake by itself. To avoid cold starts
+for reviewers:
+
+- **cron-job.org (recommended):** create a free job that requests
+  `https://your-backend.up.railway.app/api/health` every 5 minutes.
+- **GitHub Actions (backup):** `.github/workflows/keep-alive.yml` pings the
+  same URL every 5 minutes. Add the repository variable `BACKEND_URL`
+  (and optionally `FRONTEND_URL`) under Settings > Secrets and variables >
+  Actions > Variables. GitHub runs scheduled jobs on a best-effort basis.
+
+Each ping is a tiny request, but staying awake around the clock uses part
+of the Free plan's monthly $5 usage credit; this service needs well under
+0.5 GB of RAM.
 
 ### Frontend on Vercel
 
@@ -280,18 +368,20 @@ point `DATABASE_URL` at it. Without a volume, data resets on redeploy.
 5. Open the Vercel URL and sign in (or choose the explicit demo action).
 
 WebSockets need no extra Railway setup: the frontend derives `wss://`
-from `NEXT_PUBLIC_API_URL`, and the session cookie authenticates the
-handshake. Keep the backend at one instance, because meeting rooms are
+from `NEXT_PUBLIC_API_URL` and passes the session token on the handshake. Keep the backend at one instance, because meeting rooms are
 held in that process's memory.
 
-The cross-site cookie settings matter: if the browser does not retain the
-session, check `COOKIE_SAMESITE=none`, `COOKIE_SECURE=true`, and that
-`FRONTEND_ORIGINS` exactly matches the deployed frontend origin.
+Keep `COOKIE_SAMESITE=none` and `COOKIE_SECURE=true` so the cookie works
+where browsers allow it. Where they block cross-site cookies (Safari,
+incognito), the frontend sends the same JWT as a Bearer header, so sign-in
+still works. `FRONTEND_ORIGINS` must exactly match the deployed frontend
+origin, because CORS and the WebSocket origin check use it.
 
 ## Assumptions
 
-- Demo access is an explicit login action. The application does not create
-  a session automatically.
+- A default user is logged in automatically, as the brief specifies. Real
+  accounts (signup/login) are the bonus feature; signing out stops the
+  automatic default sign-in in that browser.
 - "Recent" includes meetings that ended, meetings you joined, and scheduled
   meetings you can still start after their planned time. "Upcoming" shows
   future scheduled meetings.
@@ -328,5 +418,9 @@ session, check `COOKIE_SAMESITE=none`, `COOKIE_SECURE=true`, and that
   unsupported product destinations render disabled local UI.
 - The in-memory rate limiter and WebRTC room registry require one backend
   process. Horizontal scaling needs shared rate-limit and signaling state.
-- Captions, breakout rooms, whiteboards, and actual Zoom AI are unavailable;
-  those meeting controls are disabled in the local meeting UI.
+- Captions use the browser's Web Speech API, which Chrome and Edge
+  provide; in other browsers the captions button is disabled with a note.
+- The Zoom AI panel is an extractive summary computed in the browser from
+  captions and chat, not a hosted language model.
+- Google/Apple/Microsoft/Facebook sign-in buttons need provider OAuth
+  credentials and stay disabled; email sign-in is fully working.

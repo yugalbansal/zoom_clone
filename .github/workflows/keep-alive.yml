@@ -1,0 +1,28 @@
+# Pings the deployed backend so the Railway Free plan service is less likely
+# to be asleep when someone opens the app. Railway puts idle Free services to
+# sleep after 5-10 minutes and wakes them on the next request; the SQLite file
+# lives on a volume, so sleeping never loses data, it only adds a cold start.
+#
+# Set the repository variable BACKEND_URL (Settings > Secrets and variables >
+# Actions > Variables), e.g. https://your-backend.up.railway.app
+# GitHub runs scheduled workflows on a best-effort basis (often every
+# 5-15 minutes), so an external pinger such as cron-job.org is more precise.
+name: keep-alive
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    if: ${{ vars.BACKEND_URL != '' }}
+    steps:
+      - name: Ping backend health
+        run: |
+          curl --fail --silent --show-error --max-time 60 --retry 3 --retry-delay 10 \
+            "${{ vars.BACKEND_URL }}/api/health"
+      - name: Ping frontend
+        if: ${{ vars.FRONTEND_URL != '' }}
+        run: curl --fail --silent --output /dev/null --max-time 60 "${{ vars.FRONTEND_URL }}"
