@@ -156,6 +156,14 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const selfGroupRef = useRef(0);
   const groupsRef = useRef<Map<string, number>>(new Map());
   const makingOfferRef = useRef<Set<string>>(new Set());
+  // Peers whose local tracks changed while an offer could not be sent yet
+  // (signaling not stable). Drained as soon as the state settles, so a
+  // renegotiation request is never silently dropped.
+  const negotiationNeededRef = useRef<Set<string>>(new Set());
+  // Offer/answer handling per peer runs through one promise chain, so a
+  // renegotiation offer can never race an in-flight answer for the same
+  // connection and get swallowed by the catch block.
+  const signalingChainsRef = useRef<Map<string, Promise<void>>>(new Map());
 
   const socketRef = useRef<WebSocket | null>(null);
   const videoSenders = useRef(new WeakMap<RTCPeerConnection, RTCRtpSender>());
@@ -198,6 +206,8 @@ export function useWebRtc(options: UseWebRtcOptions) {
     connectionsRef.current.delete(peerId);
     pendingIceRef.current.delete(peerId);
     makingOfferRef.current.delete(peerId);
+    negotiationNeededRef.current.delete(peerId);
+    signalingChainsRef.current.delete(peerId);
     iceRestartsRef.current.delete(peerId);
     setLinkStates(current => {
       if (!(peerId in current)) return current;
@@ -252,21 +262,60 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const negotiate = useCallback(
     async (peerId: string, connection: RTCPeerConnection) => {
       // Only offer from a stable state; offering mid-negotiation is how
-      // glare happens. The other side's offer will settle things.
-      if (connection.signalingState !== "stable") return;
+      // glare happens. If we cannot offer yet, remember that a
+      // renegotiation is owed and send it once the state settles —
+      // dropping the request here is what left late-arriving camera/mic
+      // tracks stuck in a recvonly m-line (one-way media).
+      if (connection.signalingState !== "stable" || makingOfferRef.current.has(peerId)) {
+        negotiationNeededRef.current.add(peerId);
+        return;
+      }
       makingOfferRef.current.add(peerId);
       try {
         await connection.setLocalDescription(await connection.createOffer());
         send({ type: "offer", to: peerId, sdp: connection.localDescription });
       } catch {
-        // The connection closed or the remote offer won; nothing to send.
+        // The connection closed or the remote offer won; if our tracks
+        // still differ from what was negotiated, the state-change retry
+        // below offers again.
+        negotiationNeededRef.current.add(peerId);
       } finally {
         makingOfferRef.current.delete(peerId);
+        if (
+          negotiationNeededRef.current.has(peerId) &&
+          connection.signalingState === "stable" &&
+          connectionsRef.current.get(peerId) === connection
+        ) {
+          negotiationNeededRef.current.delete(peerId);
+          void negotiateRef.current(peerId, connection);
+        }
       }
     },
     [send],
   );
   negotiateRef.current = negotiate;
+
+  /** Run one offer/answer step after earlier steps for the same peer. */
+  const enqueueSignaling = useCallback((peerId: string, task: () => Promise<void>) => {
+    const previous = signalingChainsRef.current.get(peerId) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    signalingChainsRef.current.set(peerId, next);
+    void next.finally(() => {
+      if (signalingChainsRef.current.get(peerId) === next) {
+        signalingChainsRef.current.delete(peerId);
+      }
+    });
+  }, []);
+
+  /** Which tracks each sender carries, per kind, for change detection. */
+  const senderTrackIds = useCallback((connection: RTCPeerConnection) => {
+    const ids: Record<string, string> = {};
+    for (const transceiver of connection.getTransceivers()) {
+      const kind = transceiver.sender.track?.kind ?? transceiver.receiver.track?.kind ?? "?";
+      ids[kind] = transceiver.sender.track?.id ?? "";
+    }
+    return ids;
+  }, []);
 
   const createConnection = useCallback(
     (peerId: string): RTCPeerConnection => {
@@ -308,6 +357,24 @@ export function useWebRtc(options: UseWebRtcOptions) {
           if (tracks.some(track => track.id === event.track.id)) return current;
           return { ...current, [peerId]: new MediaStream([...tracks, event.track]) };
         });
+      };
+      // The browser knows when the negotiated SDP no longer matches our
+      // senders — including when addTrack reuses a recvonly transceiver
+      // created by the remote offer and flips it to sendrecv. Listening
+      // here (instead of only counting senders) is what makes a camera
+      // granted after the first answer still reach the other side.
+      connection.onnegotiationneeded = () => {
+        void negotiateRef.current(peerId, connection);
+      };
+      connection.onsignalingstatechange = () => {
+        if (
+          connection.signalingState === "stable" &&
+          negotiationNeededRef.current.has(peerId) &&
+          connectionsRef.current.get(peerId) === connection
+        ) {
+          negotiationNeededRef.current.delete(peerId);
+          void negotiateRef.current(peerId, connection);
+        }
       };
       addLocalTracks(connection);
       return connection;
@@ -447,31 +514,46 @@ export function useWebRtc(options: UseWebRtcOptions) {
           const collision = makingOfferRef.current.has(from) || connection.signalingState !== "stable";
           const polite = (selfPeerIdRef.current ?? "") > from;
           if (collision && !polite) break;
-          void (async () => {
+          enqueueSignaling(from, async () => {
             try {
+              // Polite peer with our own offer in flight: roll it back
+              // explicitly so the remote offer can land, then re-offer
+              // afterwards if our tracks still need negotiating.
+              if (collision && connection.signalingState === "have-local-offer") {
+                await connection.setLocalDescription({ type: "rollback" });
+              }
               await connection.setRemoteDescription(message.sdp as RTCSessionDescriptionInit);
               addLocalTracks(connection);
               await flushPendingIce(from, connection);
               await connection.setLocalDescription(await connection.createAnswer());
               send({ type: "answer", to: from, sdp: connection.localDescription });
+              if (negotiationNeededRef.current.has(from)) {
+                negotiationNeededRef.current.delete(from);
+                void negotiate(from, connection);
+              }
             } catch {
               // A stale offer for a connection that was replaced.
             }
-          })();
+          });
           break;
         }
         case "answer": {
           const from = message.from as string;
           const connection = connectionsRef.current.get(from);
-          if (connection && connection.signalingState === "have-local-offer") {
-            void (async () => {
+          if (connection) {
+            enqueueSignaling(from, async () => {
               try {
+                if (connection.signalingState !== "have-local-offer") return;
                 await connection.setRemoteDescription(message.sdp as RTCSessionDescriptionInit);
                 await flushPendingIce(from, connection);
+                if (negotiationNeededRef.current.has(from)) {
+                  negotiationNeededRef.current.delete(from);
+                  void negotiate(from, connection);
+                }
               } catch {
                 // Late answer after a rollback; the next offer settles it.
               }
-            })();
+            });
           }
           break;
         }
@@ -648,20 +730,26 @@ export function useWebRtc(options: UseWebRtcOptions) {
     // displayName is read once at connect time; changing it mid-meeting
     // must not reconnect the socket.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options.enabled, options.code, createConnection, closePeer, closeConnection, sameGroup, negotiate, send, sendMediaState, addLocalTracks, flushPendingIce]);
+  }, [options.enabled, options.code, createConnection, closePeer, closeConnection, sameGroup, negotiate, enqueueSignaling, send, sendMediaState, addLocalTracks, flushPendingIce]);
 
   // Camera/mic may arrive after peers connected (permission prompt). Add
   // the tracks then and renegotiate so remote tiles get real video.
+  // Change detection compares the track on each sender, not the sender
+  // count: addTrack reuses a recvonly transceiver from the remote offer
+  // without adding a sender, and counting senders missed exactly that
+  // case, leaving the guest's media negotiated as recvonly.
   useEffect(() => {
     if (!options.localStream) return;
     connectionsRef.current.forEach((connection, peerId) => {
-      const before = connection.getSenders().length;
+      const before = senderTrackIds(connection);
       addLocalTracks(connection);
-      if (connection.getSenders().length > before) {
+      const after = senderTrackIds(connection);
+      const changed = Object.keys({ ...before, ...after }).some(kind => before[kind] !== after[kind]);
+      if (changed) {
         void negotiate(peerId, connection);
       }
     });
-  }, [options.localStream, addLocalTracks, negotiate]);
+  }, [options.localStream, addLocalTracks, negotiate, senderTrackIds]);
 
   useEffect(() => {
     sendMediaState();
@@ -722,12 +810,15 @@ export function useWebRtc(options: UseWebRtcOptions) {
     (track: MediaStreamTrack | null) => {
       screenTrackRef.current = track;
       connectionsRef.current.forEach((connection, peerId) => {
-        const before = connection.getSenders().length;
+        const before = senderTrackIds(connection);
         updateVideoSender(connection);
-        if (connection.getSenders().length > before) void negotiate(peerId, connection);
+        const after = senderTrackIds(connection);
+        // replaceTrack on an already-negotiated sender needs no new
+        // offer; a sender that gained a track it never had does.
+        if (before.video !== after.video && !before.video) void negotiate(peerId, connection);
       });
     },
-    [negotiate, updateVideoSender],
+    [negotiate, updateVideoSender, senderTrackIds],
   );
 
   return {
