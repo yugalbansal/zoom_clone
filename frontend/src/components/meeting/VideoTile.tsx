@@ -39,7 +39,7 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal, fill
   const liveVideo = Boolean(stream && !videoOff && stream.getVideoTracks().length);
 
   return (
-    <div className={`relative flex w-full items-center justify-center overflow-hidden bg-zoom-room-stage ${liveVideo ? `${fill ? "h-full" : "aspect-video"} rounded-sm` : "h-full min-h-[220px]"} ${speaking ? "ring-2 ring-[#23d959]" : liveVideo ? "ring-1 ring-white/10" : ""}`}>
+    <div className={`relative flex w-full items-center justify-center overflow-hidden bg-zoom-room-stage ${liveVideo ? `${fill ? "h-full" : "aspect-video"} rounded-sm` : fill ? "h-full" : "h-full min-h-[220px]"} ${speaking ? "ring-2 ring-[#23d959]" : liveVideo ? "ring-1 ring-white/10" : ""}`}>
       <video
         ref={videoRef}
         autoPlay
@@ -49,12 +49,12 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal, fill
         className={liveVideo ? `absolute inset-0 h-full w-full ${contain ? "object-contain" : "object-cover"} ${isLocal && !contain ? "-scale-x-100" : ""}` : "pointer-events-none absolute size-px opacity-0"}
       />
       {!liveVideo && (
-        <span className="grid size-24 place-items-center bg-zoom-room-avatar text-2xl font-medium text-white">
+        <span className="grid aspect-square h-[min(96px,45%)] place-items-center rounded-lg bg-zoom-room-avatar-muted text-[clamp(14px,2.2vw,30px)] font-medium text-white">
           {initials || "?"}
         </span>
       )}
       {handRaised && <span className="absolute left-2 top-2 grid size-8 place-items-center rounded-full bg-amber-400 text-black" aria-label="Hand raised"><Hand size={16} /></span>}
-      <span data-tile-name className="absolute bottom-1 left-1 flex items-center gap-1.5 bg-black/75 px-1.5 py-1 text-sm text-white">
+      <span data-tile-name className="absolute bottom-1.5 left-1.5 flex items-center gap-1.5 rounded bg-black/70 px-2 py-1 text-[13px] text-white">
         {muted && <MicOff className="h-3.5 w-3.5 text-red-400" />}
         {name}
       </span>

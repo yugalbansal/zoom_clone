@@ -102,8 +102,8 @@ export default function ScheduleMeetingPage() {
               <section className="mx-auto mt-8 max-w-[760px] rounded-xl border border-zoom-schedule-card-border p-6 shadow-sm">
                 <h1 className="text-2xl font-semibold">Meeting scheduled</h1>
                 <p className="mt-4">{created.title} is in your Upcoming meetings.</p>
-                <p className="mt-2 text-sm text-zoom-grey">Meeting ID: {created.formatted_code}</p>
-                <div className="mt-5 flex flex-wrap gap-3"><CopyInviteButton meetingCode={created.meeting_code} /><button type="button" onClick={() => router.push("/dashboard#upcoming")} className="rounded-lg bg-zoom-schedule-action px-5 py-2 text-sm font-medium text-white">Done</button></div>
+                <p className="mt-2 text-sm text-zoom-grey">Meeting ID: {created.formatted_code}</p>{created.passcode && <p className="mt-1 text-sm text-zoom-grey">Passcode: {created.passcode}</p>}
+                <div className="mt-5 flex flex-wrap gap-3"><CopyInviteButton meetingCode={created.meeting_code} pwd={created.invite_pwd} /><button type="button" onClick={() => router.push("/dashboard#upcoming")} className="rounded-lg bg-zoom-schedule-action px-5 py-2 text-sm font-medium text-white">Done</button></div>
               </section>
             ) : (
               <form onSubmit={save} className="mx-auto max-w-[965px] pb-12">

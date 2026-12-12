@@ -16,8 +16,8 @@ function escapeIcs(text: string): string {
   return text.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/([,;])/g, "\\$1");
 }
 
-export function inviteUrl(code: string): string {
-  return `${window.location.origin}/join?code=${code}`;
+export function inviteUrl(code: string, pwd = ""): string {
+  return `${window.location.origin}/j/${code}${pwd ? `?pwd=${encodeURIComponent(pwd)}` : ""}`;
 }
 
 export function meetingWindow(meeting: Meeting): { start: Date; end: Date } {
@@ -31,15 +31,15 @@ export function googleCalendarUrl(meeting: Meeting): string {
     action: "TEMPLATE",
     text: meeting.title,
     dates: `${icsStamp(start)}/${icsStamp(end)}`,
-    details: `${meeting.description ? `${meeting.description}\n\n` : ""}Join meeting: ${inviteUrl(meeting.meeting_code)}\nMeeting ID: ${meeting.formatted_code}`,
-    location: inviteUrl(meeting.meeting_code),
+    details: `${meeting.description ? `${meeting.description}\n\n` : ""}Join meeting: ${inviteUrl(meeting.meeting_code, meeting.invite_pwd)}\nMeeting ID: ${meeting.formatted_code}${meeting.passcode ? `\nPasscode: ${meeting.passcode}` : ""}`,
+    location: inviteUrl(meeting.meeting_code, meeting.invite_pwd),
   });
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
 export function downloadIcs(meeting: Meeting): void {
   const { start, end } = meetingWindow(meeting);
-  const link = inviteUrl(meeting.meeting_code);
+  const link = inviteUrl(meeting.meeting_code, meeting.invite_pwd);
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -52,7 +52,7 @@ export function downloadIcs(meeting: Meeting): void {
     `DTSTART:${icsStamp(start)}`,
     `DTEND:${icsStamp(end)}`,
     `SUMMARY:${escapeIcs(meeting.title)}`,
-    `DESCRIPTION:${escapeIcs(`${meeting.description ? `${meeting.description}\n\n` : ""}Join meeting: ${link}\nMeeting ID: ${meeting.formatted_code}`)}`,
+    `DESCRIPTION:${escapeIcs(`${meeting.description ? `${meeting.description}\n\n` : ""}Join meeting: ${link}\nMeeting ID: ${meeting.formatted_code}${meeting.passcode ? `\nPasscode: ${meeting.passcode}` : ""}`)}`,
     `LOCATION:${escapeIcs(link)}`,
     `URL:${link}`,
     "END:VEVENT",

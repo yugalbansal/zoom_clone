@@ -54,35 +54,30 @@
   font-family: system-ui, "SF Pro", "Segoe UI", "Almaden Sans", Roboto, Ubuntu, Helvetica, Arial, sans-serif;
 }
 
+/* The stage sits between the top bar and the toolbar, as in Zoom's web
+   client, so tiles never slide under the controls. */
 .stage {
-  @apply absolute inset-0 flex;
+  @apply relative flex min-h-0 flex-1;
 }
 
 .stage main > div:only-child:has(> :only-child) {
   height: min(100%, 56.25cqw);
 }
 
+.stage main {
+  container-type: size;
+}
+
 .conference > header, .conference > footer {
-  @apply absolute inset-x-0;
+  @apply relative shrink-0;
 }
 
-.conference > header { top: 0; }
-.conference > footer { bottom: 0; }
-
-.conference[data-idle="true"]:not(:has(:focus-visible)) > :is(header,footer):not(:hover) {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.conference:not([data-idle="true"]) .stage [data-tile-name],
-.conference:has(:focus-visible) .stage [data-tile-name] {
-  bottom: max(4px, calc(56px - max(0px, (100dvh - 56.25cqw) / 2)));
-}
-
+/* Notices sit just under the top bar, over the stage. */
 .conference > :is(p, div):has(> button):not(.stage) {
-  position: relative;
+  position: absolute;
+  inset-inline: 0;
   z-index: 9;
-  top: 48px;
+  top: 52px;
 }
 
 .conference [data-room-popover] { max-height: calc(100% - 60px); overflow: auto; }

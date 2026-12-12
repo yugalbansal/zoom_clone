@@ -43,7 +43,9 @@ const apps = [
 
 export default function LandingHeader() {
   const { user, logout } = useAuth();
-  const signedIn = Boolean(user && !user.is_demo);
+  // The demo account is a real signed-in session (the assignment's default
+  // user), so it keeps the avatar and menu like any other account.
+  const signedIn = Boolean(user);
   const initials = user?.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
   const [open, setOpen] = useState<"apps" | "account" | null>(null);
   const [logoutError, setLogoutError] = useState("");
@@ -72,7 +74,7 @@ export default function LandingHeader() {
             { label: "Education", href: "" },
             { label: "Healthcare", href: "" },
           ]} />
-          <Link href="https://zoom.us/pricing">Pricing</Link>
+          <Link href="/support">Pricing</Link>
         </div>
         <div className="ml-auto flex items-center gap-3 sm:gap-5 lg:gap-7">
           <Link href="/dashboard" aria-label="Search Zoom" className="hidden lg:block"><Search size={20} aria-hidden /></Link>
@@ -80,7 +82,7 @@ export default function LandingHeader() {
           <Menu label="Meet" links={meetLinks} />
           {!signedIn && <Link href="/login" className="whitespace-nowrap">Sign In</Link>}
           <Link href="/support" className="hidden lg:block">Support</Link>
-          <Link href="https://zoom.us/contactsales" className="hidden whitespace-nowrap rounded-xl bg-[#e5eefc] px-5 py-3 font-medium text-[#02052f] lg:block">Contact Sales</Link>
+          <Link href="/support" className="hidden whitespace-nowrap rounded-xl bg-[#e5eefc] px-5 py-3 font-medium text-[#02052f] lg:block">Contact Sales</Link>
           <Link href={signedIn ? "#news" : "/signup"} className="hidden whitespace-nowrap rounded-xl bg-[#0b5cff] px-5 py-3 font-semibold text-white hover:bg-blue-700 sm:block">{signedIn ? "What’s New" : "Sign Up Free"}</Link>
           <div ref={menus} className="flex items-center gap-3">
             <div className="sm:relative">
@@ -94,7 +96,7 @@ export default function LandingHeader() {
                     <Link href="/join" className="flex flex-col items-center gap-2"><span className="grid size-10 place-items-center rounded-xl bg-zoom-blue text-white"><Plus/></span>Join</Link>
                     <Link href="/meeting/schedule" className="flex flex-col items-center gap-2"><span className="grid size-10 place-items-center rounded-xl bg-zoom-blue text-white"><CalendarDays size={20}/></span>Schedule</Link>
                   </div>
-                  <Link href="https://zoom.us/contactsales" className="mt-8 block rounded-xl bg-zoom-blue py-3 text-center font-semibold text-white">Contact sales</Link>
+                  <Link href="/support" className="mt-8 block rounded-xl bg-zoom-blue py-3 text-center font-semibold text-white">Contact sales</Link>
                 </div>
               </section>}
             </div>

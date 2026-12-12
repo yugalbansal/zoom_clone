@@ -30,6 +30,9 @@ def room(client):
     guest = signup_client("Guest User", "guest@example.com")
     meeting = host.post("/api/meetings/instant", json={}).json()
     code = meeting["meeting_code"]
+    # Signaling tests are about the socket, not admission: drop the
+    # passcode instant meetings get by default (covered in test_meetings).
+    assert host.patch(f"/api/meetings/{code}", json={"passcode_enabled": False}).status_code == 200
     assert host.post(f"/api/meetings/{code}/join", json={"display_name": "Host User"}).status_code == 200
     assert guest.post(f"/api/meetings/{code}/join", json={"display_name": "Guest User"}).status_code == 200
     return host, guest, code
@@ -267,3 +270,8 @@ def test_host_remove_disconnects_guest(room):
             # Host sees the removal and the departure.
             assert host_ws.receive_json()["type"] == "participant-removed"
             assert host_ws.receive_json()["type"] == "peer-left"
+
+    # A removed participant cannot simply rejoin.
+    rejoin = guest.post(f"/api/meetings/{code}/join", json={"display_name": "Guest User"})
+    assert rejoin.status_code == 403
+    assert "removed" in rejoin.json()["detail"]

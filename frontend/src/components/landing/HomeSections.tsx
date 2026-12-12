@@ -94,7 +94,7 @@ export default function HomeSections() {
             <ul className="list-disc space-y-4 pl-4 text-base leading-snug">
               {solution.points.map(([label, detail]) => <li key={label}><strong>{label}.</strong> {detail}</li>)}
             </ul>
-            <Link href="https://zoom.us/products" className={`mt-10 ${blueButton}`}>Explore products</Link>
+            <Link href="/#products" className={`mt-10 ${blueButton}`}>Explore products</Link>
           </div>
           <Image src={reference + solution.image} width={1000} height={750} alt={solution.name} className="aspect-[4/3] w-full rounded-[20px] object-cover" />
         </div>
@@ -121,7 +121,7 @@ export default function HomeSections() {
                 <Image src={reference + logo} width={100} height={36} alt="" className="mb-4 h-8 w-fit object-contain" />
                 <h3 className="zoom-editorial max-w-xl text-3xl sm:text-[36px]">{name}</h3>
                 <p className="mt-auto pt-14 text-sm">{summary}</p>
-                <Link href="https://news.zoom.com/" className="mt-3 inline-flex items-center gap-2 self-start font-semibold hover:underline">Read more <ArrowUpRight size={16} /></Link>
+                <Link href="/#news" className="mt-3 inline-flex items-center gap-2 self-start font-semibold hover:underline">Read more <ArrowUpRight size={16} /></Link>
               </div> : <button type="button" className="absolute inset-0 grid place-items-center px-2 text-sm font-semibold text-white" onClick={() => setActiveStory(index)}><span className="lg:[writing-mode:vertical-rl]">{name}</span></button>}
             </article>;
           })}
@@ -145,7 +145,7 @@ export default function HomeSections() {
       </section>
       <section className="px-5 pb-28 pt-8 text-center sm:pb-32">
         <h2 className={heading}>See what Zoom can do<br />for your business</h2>
-        <div className="mt-6 flex flex-wrap justify-center gap-3"><Link href="/signup" className={blueButton}>Get started today</Link><Link href="https://zoom.us/pricing" className="rounded-xl border border-zoom-border bg-zoom-light px-5 py-3 text-sm font-semibold">Find your plan</Link></div>
+        <div className="mt-6 flex flex-wrap justify-center gap-3"><Link href="/signup" className={blueButton}>Get started today</Link><Link href="/support" className="rounded-xl border border-zoom-border bg-zoom-light px-5 py-3 text-sm font-semibold">Find your plan</Link></div>
       </section>
     </>
   );

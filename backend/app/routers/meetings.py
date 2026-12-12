@@ -93,7 +93,19 @@ def get_meeting(
 ):
     meeting = meeting_service.get_meeting_by_code(db, code)
     is_waiting = meeting_service._is_waiting(db, meeting.id, current_user.id)
-    return meeting_to_response(meeting, current_user, is_waiting=is_waiting)
+    return meeting_to_response(
+        meeting,
+        current_user,
+        is_waiting=is_waiting,
+        reveal_passcode=meeting_service.is_active_participant(db, meeting, current_user),
+    )
+
+
+def _ensure_not_removed(meeting_code: str, user: User) -> None:
+    if signaling.registry.is_removed(meeting_code, user.id):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "You have been removed from this meeting by the host"
+        )
 
 
 @router.patch("/{code}", response_model=MeetingResponse)
@@ -126,10 +138,11 @@ def join(
     current_user: User = Depends(get_current_user),
 ):
     check_rate_limit(request, "meeting_join", code)
+    _ensure_not_removed(meeting_service.normalise_meeting_code(code), current_user)
     meeting, is_waiting = meeting_service.join_meeting(
-        db, current_user, code, payload.display_name, payload.passcode
+        db, current_user, code, payload.display_name, payload.passcode, payload.pwd
     )
-    return meeting_to_response(meeting, current_user, is_waiting=is_waiting)
+    return meeting_to_response(meeting, current_user, is_waiting=is_waiting, reveal_passcode=True)
 
 
 @router.post("/{code}/invite-join", response_model=MeetingResponse)
@@ -147,7 +160,19 @@ def join_from_invite(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
 
     user = user_from_token(db, access_token)
+    if user is not None:
+        _ensure_not_removed(meeting.meeting_code, user)
     guest = user is None or user.email == DEMO_EMAIL
+    # Check the passcode before creating a throwaway guest account. The
+    # host, and anyone already in the meeting, were checked before.
+    already_in = not guest and (
+        meeting.host_id == user.id or meeting_service.is_active_participant(db, meeting, user)
+    )
+    if not already_in and not meeting_service.passcode_ok(meeting, payload.passcode, payload.pwd):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Incorrect meeting passcode" if (payload.passcode or payload.pwd) else "This meeting requires a passcode",
+        )
     if guest:
         # Invite visitors must never inherit the shared demo host's identity.
         user = User(
@@ -159,9 +184,9 @@ def join_from_invite(
         db.flush()
 
     joined, is_waiting = meeting_service.join_meeting(
-        db, user, meeting.meeting_code, payload.display_name, payload.passcode
+        db, user, meeting.meeting_code, payload.display_name, payload.passcode, payload.pwd
     )
-    result = meeting_to_response(joined, user, is_waiting=is_waiting)
+    result = meeting_to_response(joined, user, is_waiting=is_waiting, reveal_passcode=True)
     if guest:
         set_auth_cookie(response, user)
         result.access_token = issue_token(user)
@@ -185,6 +210,7 @@ async def end(
     current_user: User = Depends(get_current_user),
 ):
     meeting = meeting_service.end_meeting(db, current_user, code)
+    signaling.registry.forget_meeting(meeting.meeting_code)
     for peer in signaling.registry.peers(meeting.meeting_code):
         await signaling.send(peer, {"type": "meeting-ended"})
         try:

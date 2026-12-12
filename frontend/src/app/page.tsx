@@ -33,7 +33,7 @@ export default function LandingPage() {
             <p className="mx-auto mt-7 max-w-[740px] text-base leading-relaxed sm:mt-7 sm:text-[18px]">Bridge the gap between talking and doing with the AI-first work platform built for you.</p>
             <div className="mt-7 flex flex-wrap justify-center gap-3">
               <Link href="#products" className={primary}>Explore products</Link>
-              <Link href="https://zoom.us/pricing" className={secondary}>Find your plan</Link>
+              <Link href="/support" className={secondary}>Find your plan</Link>
             </div>
           </div>
           <ProductCards />

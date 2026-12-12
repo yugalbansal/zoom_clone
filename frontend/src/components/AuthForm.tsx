@@ -106,7 +106,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
               </section>
             </div>
           ) : (
-            <Link href="https://www.zoom.com/en/events/zoomtopia/" aria-label="Watch Zoomtopia on demand" className="absolute right-[-78px] top-1/2 z-10 w-[430px] max-w-[calc(100%+46px)] -translate-y-1/2">
+            <Link href="/support" aria-label="Watch Zoomtopia on demand" className="absolute right-[-78px] top-1/2 z-10 w-[430px] max-w-[calc(100%+46px)] -translate-y-1/2">
               <Image src="/zoom-reference/auth/signin-promo.png" alt="Watch the Zoomtopia 2026 product announcements on demand" width={1006} height={708} className="h-auto w-full" priority />
             </Link>
           )}

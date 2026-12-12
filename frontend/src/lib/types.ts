@@ -27,7 +27,12 @@ export interface Meeting {
   is_host: boolean;
   created_at: string;
   has_passcode: boolean;
+  /** Visible to the host and to admitted participants only. */
   passcode: string;
+  /** Six-digit passcode for phone / room systems (same visibility). */
+  numeric_passcode: string;
+  /** Token carried by invite links in place of the passcode. */
+  invite_pwd: string;
   waiting_room: boolean;
   locked: boolean;
   host_video_on: boolean;

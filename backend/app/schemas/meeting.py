@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import hmac
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -6,6 +9,7 @@ from typing import Literal, Annotated
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
+from app.core.config import get_settings
 from app.models.meeting import Meeting
 from app.models.user import User
 
@@ -90,6 +94,9 @@ class UpdateMeetingRequest(BaseModel):
 class JoinMeetingRequest(BaseModel):
     display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     passcode: str = Field(default="", max_length=16)
+    # The "pwd" token from an invite link (Zoom's /j/<id>?pwd=...). It
+    # stands in for the passcode so people joining by link are not asked.
+    pwd: str = Field(default="", max_length=64)
 
 
 class MeetingResponse(BaseModel):
@@ -110,6 +117,10 @@ class MeetingResponse(BaseModel):
     # host (they created it); guests learn *that* one is required, not it.
     has_passcode: bool = False
     passcode: str = ""
+    # Shown with the passcode (host and admitted participants only): the
+    # numeric passcode for phone/room systems and the invite-link token.
+    numeric_passcode: str = ""
+    invite_pwd: str = ""
     waiting_room: bool = False
     locked: bool = False
     host_video_on: bool = False
@@ -164,10 +175,38 @@ def _bool(value: object) -> bool:
     return bool(value)
 
 
+def _meeting_digest(meeting: Meeting, purpose: str) -> bytes:
+    """Keyed digest of the meeting's passcode, so derived values change
+    when the passcode changes and cannot be forged without the server key."""
+    key = get_settings().jwt_secret.encode()
+    message = f"{purpose}:{meeting.meeting_code}:{meeting.passcode}".encode()
+    return hmac.new(key, message, hashlib.sha256).digest()
+
+
+def invite_pwd(meeting: Meeting) -> str:
+    """Token embedded in invite links in place of the passcode."""
+    if not meeting.passcode:
+        return ""
+    return base64.urlsafe_b64encode(_meeting_digest(meeting, "pwd")[:24]).decode().rstrip("=")
+
+
+def numeric_passcode(meeting: Meeting) -> str:
+    """Six-digit passcode for phone / room systems, derived from the passcode."""
+    if not meeting.passcode:
+        return ""
+    return f"{int.from_bytes(_meeting_digest(meeting, 'num')[:4], 'big') % 1_000_000:06d}"
+
+
 def meeting_to_response(
-    meeting: Meeting, current_user: User, is_waiting: bool = False
+    meeting: Meeting,
+    current_user: User,
+    is_waiting: bool = False,
+    reveal_passcode: bool = False,
 ) -> MeetingResponse:
     is_host = meeting.host_id == current_user.id
+    # The host always sees the passcode; admitted participants see it in
+    # the in-meeting information panel, as in Zoom.
+    reveal = is_host or (reveal_passcode and not is_waiting)
     return MeetingResponse(
         id=meeting.id,
         meeting_code=meeting.meeting_code,
@@ -183,7 +222,9 @@ def meeting_to_response(
         is_host=is_host,
         created_at=meeting.created_at,
         has_passcode=bool(meeting.passcode),
-        passcode=meeting.passcode if is_host else "",
+        passcode=meeting.passcode if reveal else "",
+        numeric_passcode=numeric_passcode(meeting) if reveal else "",
+        invite_pwd=invite_pwd(meeting) if reveal else "",
         waiting_room=_bool(meeting.waiting_room_enabled),
         locked=_bool(meeting.locked),
         host_video_on=_bool(meeting.host_video_on),

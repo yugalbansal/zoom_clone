@@ -17,6 +17,8 @@ from app.schemas.meeting import (
     ScheduleMeetingRequest,
     UpdateMeetingRequest,
     generate_passcode,
+    invite_pwd,
+    numeric_passcode,
 )
 
 
@@ -27,9 +29,14 @@ def generate_meeting_code() -> str:
 
 
 def normalise_meeting_code(raw: str) -> str:
-    """Accept '123 4567 8901', '123-4567-8901' or a pasted invite link."""
+    """Accept '123 4567 8901', '123-4567-8901' or a pasted invite link
+    (/join?code=..., /j/<id>?pwd=... or /meeting/<id>)."""
     if "code=" in raw:
         raw = raw.split("code=", 1)[1].split("&", 1)[0]
+    else:
+        path = re.search(r"/(?:j|meeting|s)/([\d\s-]+)", raw)
+        if path:
+            raw = path.group(1)
     digits = re.sub(r"\D", "", raw)
     if len(digits) != 11:
         raise HTTPException(
@@ -92,6 +99,9 @@ def create_instant_meeting(db: Session, host: User, title: str | None) -> Meetin
         start_time=utcnow(),
         duration_minutes=60,
         status="live",
+        # Zoom protects instant meetings with a passcode by default; the
+        # invite link carries it, so link joiners are never asked.
+        passcode=generate_passcode(),
     )
     return _create_with_unique_code(db, meeting)
 
@@ -280,14 +290,40 @@ def list_recent(db: Session, user: User) -> list[Meeting]:
     )
 
 
-def _check_passcode(meeting: Meeting, supplied: str, *, is_host: bool) -> None:
-    if is_host or not meeting.passcode:
+def passcode_ok(meeting: Meeting, supplied: str = "", pwd: str = "") -> bool:
+    """True when the meeting has no passcode, or the joiner gave the
+    passcode, its numeric form, or the invite link's pwd token."""
+    if not meeting.passcode:
+        return True
+    supplied = (supplied or "").strip()
+    pwd = (pwd or "").strip()
+    if supplied and (
+        hmac.compare_digest(supplied, meeting.passcode)
+        or hmac.compare_digest(supplied, numeric_passcode(meeting))
+    ):
+        return True
+    return bool(pwd) and hmac.compare_digest(pwd, invite_pwd(meeting))
+
+
+def _check_passcode(meeting: Meeting, supplied: str, *, is_host: bool, pwd: str = "") -> None:
+    if is_host or passcode_ok(meeting, supplied, pwd):
         return
-    if not supplied or not hmac.compare_digest(supplied.strip(), meeting.passcode):
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "This meeting requires a passcode",
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        "Incorrect meeting passcode" if (supplied or pwd) else "This meeting requires a passcode",
+    )
+
+
+def is_active_participant(db: Session, meeting: Meeting, user: User) -> bool:
+    """In the meeting right now and admitted (not waiting)."""
+    return db.scalar(
+        select(Participant.id).where(
+            Participant.meeting_id == meeting.id,
+            Participant.user_id == user.id,
+            Participant.left_at.is_(None),
+            Participant.admission == "admitted",
         )
+    ) is not None
 
 
 def _is_waiting(db: Session, meeting_id: int, user_id: int) -> bool:
@@ -308,6 +344,7 @@ def join_meeting(
     raw_code: str,
     display_name: str,
     passcode: str = "",
+    pwd: str = "",
 ) -> tuple[Meeting, bool]:
     """Join (or rejoin). Returns (meeting, is_waiting).
 
@@ -320,8 +357,6 @@ def join_meeting(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
 
     is_host = meeting.host_id == user.id
-    _check_passcode(meeting, passcode, is_host=is_host)
-
     active = db.scalar(
         select(Participant).where(
             Participant.meeting_id == meeting.id,
@@ -329,12 +364,15 @@ def join_meeting(
             Participant.left_at.is_(None),
         )
     )
+    # Someone already in the meeting (a page refresh, or the room page
+    # re-confirming the join) was checked when they first came in.
+    if active is None:
+        _check_passcode(meeting, passcode, is_host=is_host, pwd=pwd)
     if meeting.locked and not is_host and active is None:
         raise HTTPException(status.HTTP_423_LOCKED, "This meeting is locked")
-    now = utcnow()
+    # As in Zoom, a scheduled meeting opens when the host starts it (even
+    # early), or at any time when "join before host" is on.
     if meeting.type == "scheduled" and not is_host:
-        if now < meeting.start_time:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "This meeting has not started yet")
         if meeting.status == "scheduled" and not meeting.join_anytime:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Please wait for the host to start this meeting")
     if active is None:

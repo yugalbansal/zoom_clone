@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, Link2 } from "lucide-react";
 import { inviteLink } from "@/lib/format";
 
-export default function CopyInviteButton({ meetingCode }: { meetingCode: string }) {
+export default function CopyInviteButton({ meetingCode, pwd = "" }: { meetingCode: string; pwd?: string }) {
   const [copied, setCopied] = useState(false);
   const [manualLink, setManualLink] = useState("");
 
@@ -15,7 +15,7 @@ export default function CopyInviteButton({ meetingCode }: { meetingCode: string 
   }, [copied]);
 
   async function copy() {
-    const url = inviteLink(meetingCode);
+    const url = inviteLink(meetingCode, pwd);
     try {
       await navigator.clipboard.writeText(url);
       setManualLink("");

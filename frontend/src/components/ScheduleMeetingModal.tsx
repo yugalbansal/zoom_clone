@@ -60,8 +60,9 @@ export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleM
             <span className="font-semibold">{created.title}</span> is in your Upcoming meetings.
           </p>
           <p className="text-zoom-grey">Meeting ID: {created.formatted_code}</p>
+          {created.passcode && <p className="text-zoom-grey">Passcode: {created.passcode}</p>}
           <div className="flex gap-2">
-            <CopyInviteButton meetingCode={created.meeting_code} />
+            <CopyInviteButton meetingCode={created.meeting_code} pwd={created.invite_pwd} />
             <button
               type="button"
               onClick={onClose}

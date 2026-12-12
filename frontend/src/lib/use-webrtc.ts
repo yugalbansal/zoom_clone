@@ -592,9 +592,14 @@ export function useWebRtc(options: UseWebRtcOptions) {
     (text: string) => { if (chatEnabled) send({ type: "chat", text }); },
     [chatEnabled, send],
   );
-  const muteAll = useCallback(() => send({ type: "mute-all" }), [send]);
-  const setWaitingRoom = useCallback((enabled: boolean) => send({ type: "waiting-room", enabled }), [send]);
-  const setMeetingLocked = useCallback((enabled: boolean) => send({ type: "lock-meeting", enabled }), [send]);
+  // Host actions update this tab at once: the server broadcasts the change
+  // to everyone else but not back to the host who made it.
+  const muteAll = useCallback(() => {
+    send({ type: "mute-all" });
+    setPeers(current => current.map(peer => ({ ...peer, muted: true })));
+  }, [send]);
+  const setWaitingRoom = useCallback((enabled: boolean) => { setWaitingRoomState(enabled); send({ type: "waiting-room", enabled }); }, [send]);
+  const setMeetingLocked = useCallback((enabled: boolean) => { setLocked(enabled); send({ type: "lock-meeting", enabled }); }, [send]);
   const setChatPermission = useCallback((enabled: boolean) => { setChatEnabledState(enabled); send({ type: "chat-permission", enabled }); }, [send]);
   const admitParticipant = useCallback((peerId: string) => send({ type: "admit-participant", peer_id: peerId }), [send]);
   const raiseHand = useCallback((raised: boolean) => send({ type: "raise-hand", raised }), [send]);
@@ -610,7 +615,10 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const clearWhiteboard = useCallback(() => send({ type: "whiteboard-clear" }), [send]);
   const rename = useCallback((name: string, peerId?: string) => send({ type: "rename", name, ...(peerId ? { peer_id: peerId } : {}) }), [send]);
   const setShareState = useCallback((enabled: boolean) => send({ type: "share-state", enabled }), [send]);
-  const muteParticipant = useCallback((peerId: string) => send({ type: "mute-participant", peer_id: peerId }), [send]);
+  const muteParticipant = useCallback((peerId: string) => {
+    send({ type: "mute-participant", peer_id: peerId });
+    setPeers(current => current.map(peer => peer.peerId === peerId ? { ...peer, muted: true } : peer));
+  }, [send]);
   const askStartVideo = useCallback((peerId: string) => send({ type: "ask-start-video", peer_id: peerId }), [send]);
   const makeHost = useCallback((peerId: string) => send({ type: "make-host", peer_id: peerId }), [send]);
   const updatePermissions = useCallback((next: Partial<MeetingPermissions>) => {

@@ -130,6 +130,9 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         if row is None:
             await websocket.close(code=CLOSE_BAD_ORIGIN)
             return
+        if role != "host" and signaling.registry.is_removed(meeting_code, user.id):
+            await websocket.close(code=CLOSE_REMOVED)
+            return
         if meeting.type == "scheduled" and meeting.status == "scheduled":
             await websocket.close(code=CLOSE_WAITING)
             return
@@ -486,7 +489,9 @@ async def _handle_message(
             await signaling.send(peer, {"type": "error", "message": "Peer not found"})
             return False
         target.muted = True
-        await signaling.send(target, {"type": "mute-all", "from_name": peer.display_name})
+        await signaling.send(
+            target, {"type": "force-mute", "message": f"{peer.display_name} muted you"}
+        )
         await signaling.broadcast(
             meeting_code,
             {"type": "media-state", "peer_id": target.peer_id, "muted": True, "video_off": target.video_off},
@@ -656,6 +661,7 @@ async def _handle_message(
                 "message": f"You were removed from the meeting by {peer.display_name}.",
             },
         )
+        signaling.registry.mark_removed(meeting_code, target.user_id)
         signaling.registry.leave(meeting_code, target.peer_id)
         _mark_participant_left(meeting_code, meeting_id, target)
         await signaling.broadcast(

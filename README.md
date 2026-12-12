@@ -386,8 +386,20 @@ origin, because CORS and the WebSocket origin check use it.
   meetings you can still start after their planned time. "Upcoming" shows
   future scheduled meetings.
 - Joining requires a display name and either a meeting ID or an invite link.
-  Visitors can join as guests. This assessment uses the meeting ID as the
-  invitation credential.
+  Visitors can join as guests.
+- Meetings are passcode-protected the way Zoom does it: instant meetings get
+  a generated passcode, scheduled meetings use the one chosen in the form.
+  Invite links look like `/j/<meeting id>?pwd=<token>`; the `pwd` token is an
+  HMAC of the meeting ID and passcode (keyed with `JWT_SECRET`), so people
+  who open the link are never asked for the passcode, while people who type
+  the meeting ID are. A six-digit numeric passcode (for phone/room systems)
+  is derived the same way. The host and admitted participants see the
+  passcode, numeric passcode, invite link and their participant ID in the
+  meeting information panel (the "i" next to the meeting title).
+- A participant the host removes cannot rejoin that meeting (Zoom's default).
+  The removed list is kept in the signaling process memory.
+- A scheduled meeting opens to guests as soon as the host starts it, even
+  before its planned time; with "join before host" it is open any time.
 - The host can leave while keeping the meeting active, or explicitly end it
   for all participants. Participants leaving only records their own `left_at`.
 - In-meeting chat is broadcast live over the WebSocket but not persisted;
@@ -414,8 +426,9 @@ origin, because CORS and the WebSocket origin check use it.
   does not send email invitations because SMTP is not configured.
 - Calendar entries are local scheduled meetings. Google, Microsoft, and Apple
   calendar sync requires provider OAuth credentials and is not enabled.
-- Zoom.com/Zoom.us destinations are not used for application controls;
-  unsupported product destinations render disabled local UI.
+- No link leaves the app for Zoom.com/Zoom.us or Zoom's social accounts:
+  marketing links (Pricing, Contact Sales, Products, News) point to local
+  pages, and `LocalLink` renders any remaining Zoom destination as disabled.
 - The in-memory rate limiter and WebRTC room registry require one backend
   process. Horizontal scaling needs shared rate-limit and signaling state.
 - Captions use the browser's Web Speech API, which Chrome and Edge

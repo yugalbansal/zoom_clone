@@ -15,7 +15,7 @@ export default function LandingFooter({ portal = false }: { portal?: boolean }) 
             {portal && <h2 className="font-semibold">Language</h2>}
             <Link href="/" className="zoom-footer-control flex items-center justify-between rounded-lg px-4 py-3">English <Globe2 size={14} aria-hidden /></Link>
             {portal && <h2 className="mt-3 font-semibold">Currency</h2>}
-            <Link href="https://zoom.us/pricing" className="zoom-footer-control rounded-lg px-4 py-3">Indian Rupee ₹</Link>
+            <Link href="/support" className="zoom-footer-control rounded-lg px-4 py-3">Indian Rupee ₹</Link>
           </div>
           <div className="mt-auto pt-5">
             {!portal && <><p className="text-sm">Get in touch</p><Link href="tel:+18887999666" className="mt-1 block text-lg font-medium">+1.888.799.9666</Link></>}

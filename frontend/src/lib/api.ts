@@ -98,6 +98,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+/** A typed passcode, or the pwd token from an invite link. */
+export interface JoinSecret {
+  passcode?: string;
+  pwd?: string;
+}
+
 export interface SchedulePayload {
   title: string;
   description: string;
@@ -156,15 +162,15 @@ export const api = {
   recentMeetings: () => request<Meeting[]>("/api/meetings/recent"),
   getMeeting: (code: string) => request<Meeting>(`/api/meetings/${code}`),
   getInviteMeeting: (code: string) => request<InviteMeeting>(`/api/meetings/${code}/invite`),
-  joinMeeting: (code: string, displayName: string, passcode?: string) =>
+  joinMeeting: (code: string, displayName: string, secret: JoinSecret = {}) =>
     request<Meeting>(`/api/meetings/${code}/join`, {
       method: "POST",
-      body: JSON.stringify({ display_name: displayName, passcode: passcode ?? "" }),
+      body: JSON.stringify({ display_name: displayName, passcode: secret.passcode ?? "", pwd: secret.pwd ?? "" }),
     }),
-  joinFromInvite: (code: string, displayName: string, passcode?: string) =>
+  joinFromInvite: (code: string, displayName: string, secret: JoinSecret = {}) =>
     request<Meeting>(`/api/meetings/${code}/invite-join`, {
       method: "POST",
-      body: JSON.stringify({ display_name: displayName, passcode: passcode ?? "" }),
+      body: JSON.stringify({ display_name: displayName, passcode: secret.passcode ?? "", pwd: secret.pwd ?? "" }),
     }).then(keepGuestToken),
   leaveMeeting: (code: string) =>
     request<Meeting>(`/api/meetings/${code}/leave`, { method: "POST" }),

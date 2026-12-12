@@ -1,5 +1,9 @@
 from datetime import datetime, timedelta, timezone
 
+from fastapi.testclient import TestClient
+
+from app.main import app
+
 
 def test_create_instant_meeting(demo_client):
     response = demo_client.post("/api/meetings/instant", json={})
@@ -75,7 +79,10 @@ def test_invite_does_not_inherit_demo_host_identity(demo_client):
     assert demo_client.post(f"{path}/invite-join", json={"display_name": "   "}).status_code == 422
     assert demo_client.get("/api/auth/me").json()["is_demo"] is True
 
-    joined = demo_client.post(f"{path}/invite-join", json={"display_name": "Guest Reviewer"})
+    joined = demo_client.post(
+        f"{path}/invite-join",
+        json={"display_name": "Guest Reviewer", "pwd": meeting["invite_pwd"]},
+    )
     assert joined.status_code == 200
     assert joined.json()["is_host"] is False
     guest = demo_client.get("/api/auth/me").json()
@@ -88,7 +95,7 @@ def test_invite_does_not_inherit_demo_host_identity(demo_client):
     assert demo_client.post(f"{path}/leave").json()["status"] == "live"
 
 
-def test_guest_cannot_join_future_meeting_before_start(demo_client):
+def test_guest_cannot_join_before_host_starts(demo_client):
     start = datetime.now(timezone.utc) + timedelta(days=1)
     scheduled = demo_client.post(
         "/api/meetings/schedule",
@@ -100,7 +107,7 @@ def test_guest_cannot_join_future_meeting_before_start(demo_client):
         json={"display_name": "Early Guest", "passcode": scheduled["passcode"]},
     )
     assert joined.status_code == 403
-    assert "not started" in joined.json()["detail"].lower()
+    assert "wait for the host" in joined.json()["detail"].lower()
     demo_client.post("/api/auth/demo")
     assert code in [item["meeting_code"] for item in demo_client.get("/api/meetings/upcoming").json()]
 
@@ -194,3 +201,58 @@ def test_upcoming_is_scoped_to_current_user(demo_client):
     )
     titles = [m["title"] for m in demo_client.get("/api/meetings/upcoming").json()]
     assert "Demo only" not in titles
+
+
+def test_instant_meeting_has_passcode_and_link_token(demo_client):
+    meeting = demo_client.post("/api/meetings/instant", json={}).json()
+    assert meeting["has_passcode"] is True
+    assert len(meeting["passcode"]) == 6
+    assert len(meeting["numeric_passcode"]) == 6 and meeting["numeric_passcode"].isdigit()
+    assert meeting["invite_pwd"]
+    # The public lookup says a passcode is needed but never reveals it.
+    public = TestClient(app).get(f"/api/meetings/{meeting['meeting_code']}/invite").json()
+    assert public["has_passcode"] is True and "passcode" not in public
+
+
+def test_guest_joins_with_passcode_numeric_passcode_or_link_token(demo_client):
+    meeting = demo_client.post("/api/meetings/instant", json={}).json()
+    path = f"/api/meetings/{meeting['meeting_code']}/invite-join"
+    asked = TestClient(app).post(path, json={"display_name": "No Code"})
+    assert asked.status_code == 403
+    assert asked.json()["detail"] == "This meeting requires a passcode"
+    wrong = TestClient(app).post(path, json={"display_name": "Wrong", "passcode": "nope"})
+    assert wrong.status_code == 403
+    assert wrong.json()["detail"] == "Incorrect meeting passcode"
+    for body in (
+        {"passcode": meeting["passcode"]},
+        {"passcode": meeting["numeric_passcode"]},
+        {"pwd": meeting["invite_pwd"]},
+    ):
+        guest = TestClient(app)
+        joined = guest.post(path, json={"display_name": "Guest", **body})
+        assert joined.status_code == 200
+        # Admitted participants see the passcode in Meeting information.
+        assert joined.json()["passcode"] == meeting["passcode"]
+        token = joined.json()["access_token"]
+        # Re-confirming the join from the room page needs no passcode again.
+        again = guest.post(
+            f"/api/meetings/{meeting['meeting_code']}/join",
+            json={"display_name": "Guest"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert again.status_code == 200
+
+
+def test_host_starting_early_lets_guests_in(demo_client):
+    start = datetime.now(timezone.utc) + timedelta(hours=2)
+    scheduled = demo_client.post(
+        "/api/meetings/schedule",
+        json={"title": "Early start", "start_time": start.isoformat(), "passcode": "abc123"},
+    ).json()
+    code = scheduled["meeting_code"]
+    assert scheduled["passcode"] == "abc123"
+    assert demo_client.post(f"/api/meetings/{code}/join", json={"display_name": "Host"}).status_code == 200
+    joined = TestClient(app).post(
+        f"/api/meetings/{code}/invite-join", json={"display_name": "Friend", "passcode": "abc123"}
+    )
+    assert joined.status_code == 200

@@ -80,7 +80,9 @@ def test_host_permissions_block_rename_and_unmute(room):
         assert "disabled renaming" in guest_ws.receive_json()["message"]
 
         host_ws.send_json({"type": "mute-participant", "peer_id": guest_welcome["peer_id"]})
-        assert guest_ws.receive_json()["type"] == "mute-all"
+        muted = guest_ws.receive_json()
+        assert muted["type"] == "force-mute"
+        assert muted["message"] == "Host User muted you"
         host_ws.receive_json()  # media-state broadcast about the guest
         guest_ws.send_json({"type": "media-state", "muted": False, "video_off": False})
         assert guest_ws.receive_json()["type"] == "force-mute"

@@ -138,6 +138,19 @@ class RoomRegistry:
 
     def __init__(self) -> None:
         self._rooms: dict[str, Room] = {}
+        # meeting_code -> user ids the host removed. Kept outside Room so it
+        # survives the room emptying; a removed person cannot rejoin, as in
+        # Zoom's default "allow removed participants to rejoin: off".
+        self._removed: dict[str, set[int]] = {}
+
+    def mark_removed(self, meeting_code: str, user_id: int) -> None:
+        self._removed.setdefault(meeting_code, set()).add(user_id)
+
+    def is_removed(self, meeting_code: str, user_id: int) -> bool:
+        return user_id in self._removed.get(meeting_code, set())
+
+    def forget_meeting(self, meeting_code: str) -> None:
+        self._removed.pop(meeting_code, None)
 
     def join(self, meeting_code: str, peer: Peer) -> list[Peer]:
         """Add a peer and return the peers who were already present."""

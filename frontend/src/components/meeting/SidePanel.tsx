@@ -84,11 +84,11 @@ export default function SidePanel({ kind, participants, waitingParticipants, mes
           </li>)}
           {participants.length === 0 && <li className="py-8 text-center text-sm text-white/55">No one has joined yet.</li>}
         </ul>
-        {isHost && <footer className="flex shrink-0 justify-between px-6 pb-4">
+        <footer className={`flex shrink-0 px-6 pb-4 ${isHost ? "justify-between" : "justify-center"}`}>
           <button type="button" onClick={onInvite} className="flex h-[30px] px-6 items-center justify-center gap-1.5 rounded-full bg-zoom-room-panel-button text-sm hover:bg-zoom-room-panel-hover">Invite</button>
-          <button type="button" onClick={onMuteAll} className="h-[30px] rounded-full px-6 bg-zoom-room-panel-button text-sm hover:bg-zoom-room-panel-hover">Mute All</button>
-          <button type="button" onClick={onMore} className="h-[30px] rounded-full px-6 bg-zoom-room-panel-button text-sm hover:bg-zoom-room-panel-hover">More</button>
-        </footer>}
+          {isHost && <button type="button" onClick={onMuteAll} className="h-[30px] rounded-full px-6 bg-zoom-room-panel-button text-sm hover:bg-zoom-room-panel-hover">Mute All</button>}
+          {isHost && <button type="button" onClick={onMore} className="h-[30px] rounded-full px-6 bg-zoom-room-panel-button text-sm hover:bg-zoom-room-panel-hover">More</button>}
+        </footer>
       </> : <>
         <div className="relative flex min-h-0 flex-1 flex-col">
           {tip && <aside className="absolute -top-3 left-0 z-10 w-[min(324px,100%)] rounded-lg border border-white/15 bg-zoom-room-avatar p-3 text-[13px] leading-5 shadow-xl"><strong>Continue the Conversation</strong><p className="my-2">Use this meeting group chat to share a message with everyone in the meeting.</p><button className="ml-auto block rounded-md bg-zoom-room-blue px-2" onClick={() => { sessionStorage.setItem("meeting-chat-intro-seen", "1"); setTip(false); }}>Got it</button></aside>}
