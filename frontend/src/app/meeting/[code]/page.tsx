@@ -5,13 +5,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
 import Toolbar from "@/components/meeting/Toolbar";
-import SidePanel, { type ChatMessage } from "@/components/meeting/SidePanel";
+import SidePanel from "@/components/meeting/SidePanel";
 import VideoTile from "@/components/meeting/VideoTile";
 import CopyInviteButton from "@/components/CopyInviteButton";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { normaliseCodeInput } from "@/lib/format";
-import type { Meeting, Participant } from "@/lib/types";
+import { useWebRtc } from "@/lib/use-webrtc";
+import type { ChatMessage, Meeting, RoomParticipant } from "@/lib/types";
 
 type PanelKind = "participants" | "chat" | null;
 
@@ -21,10 +22,10 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const router = useRouter();
 
   const [meeting, setMeeting] = useState<Meeting | null>(null);
-  const [participants, setParticipants] = useState<Participant[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [panel, setPanel] = useState<PanelKind>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [cameraError, setCameraError] = useState("");
   const [muted, setMuted] = useState(false);
   const [videoOff, setVideoOff] = useState(false);
@@ -36,13 +37,39 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
 
-  const refreshParticipants = useCallback(async () => {
-    try {
-      setParticipants(await api.participants(code));
-    } catch {
-      // A failed refresh should not tear down the room; the next poll retries.
-    }
-  }, [code]);
+  const applyMute = useCallback((next: boolean) => {
+    streamRef.current?.getAudioTracks().forEach((track) => (track.enabled = !next));
+    setMuted(next);
+  }, []);
+
+  // Presence, chat, host actions and WebRTC signaling all ride this one
+  // WebSocket. It connects after the REST join succeeds, so a bad meeting
+  // code fails with the REST error message before any socket opens.
+  const room = useWebRtc({
+    code,
+    displayName,
+    enabled: meeting !== null && displayName !== "",
+    localStream,
+    muted,
+    videoOff,
+    onChat: useCallback(
+      (message: ChatMessage) => setMessages((current) => [...current, message]),
+      [],
+    ),
+    onMuteAll: useCallback(
+      (fromName: string) => {
+        applyMute(true);
+        setNotice(`${fromName} muted everyone. You can unmute yourself if needed.`);
+      },
+      [applyMute],
+    ),
+    onRemoved: useCallback((message: string) => {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      screenStreamRef.current?.getTracks().forEach((track) => track.stop());
+      setError(message);
+    }, []),
+    onError: useCallback((message: string) => setNotice(message), []),
+  });
 
   // Join (or rejoin after refresh) once the session is known. The backend
   // de-duplicates active participant rows for the same account.
@@ -52,17 +79,15 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     setDisplayName(name);
     api
       .joinMeeting(code, name)
-      .then((joined) => {
-        setMeeting(joined);
-        refreshParticipants();
-      })
+      .then(setMeeting)
       .catch((err) =>
         setError(err instanceof ApiError ? err.message : "Could not join this meeting."),
       );
-  }, [loading, user, code, refreshParticipants]);
+  }, [loading, user, code]);
 
-  // Local camera preview. Denied permission is a normal state, not a crash:
-  // the tile falls back to an avatar and we explain what happened.
+  // Local camera. Denied permission is a normal state, not a crash: the
+  // tile falls back to an avatar, we explain, and the user can still hear
+  // and see everyone else.
   useEffect(() => {
     let cancelled = false;
     async function startCamera() {
@@ -83,6 +108,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
             "Camera or microphone access was denied. You can still stay in the meeting; allow access in your browser settings to turn video on.",
           );
           setVideoOff(true);
+          setMuted(true);
         }
       }
     }
@@ -94,15 +120,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     };
   }, []);
 
-  useEffect(() => {
-    const timer = window.setInterval(refreshParticipants, 5000);
-    return () => window.clearInterval(timer);
-  }, [refreshParticipants]);
-
   function toggleMute() {
-    const next = !muted;
-    streamRef.current?.getAudioTracks().forEach((track) => (track.enabled = !next));
-    setMuted(next);
+    applyMute(!muted);
   }
 
   function toggleVideo() {
@@ -111,12 +130,19 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     setVideoOff(next);
   }
 
+  const stopSharing = useCallback(() => {
+    screenStreamRef.current?.getTracks().forEach((track) => track.stop());
+    screenStreamRef.current = null;
+    setScreenStream(null);
+    setSharing(false);
+    room.setScreenTrack(null);
+    // room.setScreenTrack is stable; the room object identity is not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.setScreenTrack]);
+
   async function toggleShare() {
     if (sharing) {
-      screenStreamRef.current?.getTracks().forEach((track) => track.stop());
-      screenStreamRef.current = null;
-      setScreenStream(null);
-      setSharing(false);
+      stopSharing();
       return;
     }
     try {
@@ -124,10 +150,9 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       screenStreamRef.current = stream;
       setScreenStream(stream);
       setSharing(true);
-      stream.getVideoTracks()[0].addEventListener("ended", () => {
-        setScreenStream(null);
-        setSharing(false);
-      });
+      // Send the screen to peers instead of the camera track.
+      room.setScreenTrack(stream.getVideoTracks()[0]);
+      stream.getVideoTracks()[0].addEventListener("ended", stopSharing);
     } catch {
       setCameraError("Screen sharing was cancelled or denied.");
     }
@@ -155,9 +180,19 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     );
   }
 
-  const otherParticipants = participants.filter(
-    (participant) => participant.display_name !== displayName,
-  );
+  const selfParticipant: RoomParticipant = {
+    peerId: room.selfPeerId ?? "self",
+    userId: user?.id ?? 0,
+    displayName: displayName || user?.name || "You",
+    role: room.selfRole,
+    muted,
+    videoOff,
+    isSelf: true,
+  };
+  const allParticipants: RoomParticipant[] = [
+    selfParticipant,
+    ...room.peers.map((peer) => ({ ...peer, isSelf: false })),
+  ];
 
   return (
     <div className="flex min-h-screen flex-col bg-[#12121c] text-white">
@@ -170,6 +205,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
           <p className="text-xs text-white/60">
             Meeting ID: {meeting?.formatted_code ?? code}
             {meeting ? ` · Host: ${meeting.host_name}` : ""}
+            {meeting && !room.connected ? " · Connecting…" : ""}
           </p>
         </div>
         <CopyInviteButton meetingCode={code} />
@@ -180,12 +216,20 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
           {cameraError}
         </p>
       )}
+      {notice && (
+        <p className="mx-4 mb-3 flex items-center justify-between rounded-lg bg-zoom-blue/20 px-3 py-2 text-sm text-blue-100">
+          {notice}
+          <button type="button" onClick={() => setNotice("")} className="ml-3 font-semibold">
+            Dismiss
+          </button>
+        </p>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         <main className="flex flex-1 items-center justify-center overflow-y-auto p-4">
           <div
             className={`grid w-full max-w-5xl gap-3 ${
-              otherParticipants.length === 0 ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"
+              room.peers.length === 0 ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"
             }`}
           >
             {sharing && screenStream ? (
@@ -204,13 +248,13 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
                 isLocal
               />
             )}
-            {otherParticipants.map((participant) => (
+            {room.peers.map((peer) => (
               <VideoTile
-                key={participant.id}
-                stream={null}
-                name={participant.display_name}
-                muted={false}
-                videoOff
+                key={peer.peerId}
+                stream={room.remoteStreams[peer.peerId] ?? null}
+                name={peer.displayName}
+                muted={peer.muted}
+                videoOff={peer.videoOff}
               />
             ))}
           </div>
@@ -219,14 +263,9 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
         {panel && (
           <SidePanel
             kind={panel}
-            participants={participants}
+            participants={allParticipants}
             messages={messages}
-            onSendMessage={(text) =>
-              setMessages((current) => [
-                ...current,
-                { id: Date.now(), sender: displayName || "You", text },
-              ])
-            }
+            onSendMessage={room.sendChat}
             onClose={() => setPanel(null)}
           />
         )}
@@ -236,7 +275,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
         muted={muted}
         videoOff={videoOff}
         sharing={sharing}
-        participantCount={participants.length}
+        participantCount={allParticipants.length}
         onToggleMute={toggleMute}
         onToggleVideo={toggleVideo}
         onToggleParticipants={() =>

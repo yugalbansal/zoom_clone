@@ -2,17 +2,11 @@
 
 import { useState } from "react";
 import { Send, X } from "lucide-react";
-import type { Participant } from "@/lib/types";
-
-export interface ChatMessage {
-  id: number;
-  sender: string;
-  text: string;
-}
+import type { ChatMessage, RoomParticipant } from "@/lib/types";
 
 interface SidePanelProps {
   kind: "participants" | "chat";
-  participants: Participant[];
+  participants: RoomParticipant[];
   messages: ChatMessage[];
   onSendMessage: (text: string) => void;
   onClose: () => void;
@@ -53,16 +47,18 @@ export default function SidePanel({
       {kind === "participants" ? (
         <ul className="flex-1 overflow-y-auto px-4 py-3">
           {participants.map((participant) => (
-            <li key={participant.id} className="flex items-center gap-3 py-2">
+            <li key={participant.peerId} className="flex items-center gap-3 py-2">
               <span className="flex h-9 w-9 items-center justify-center rounded-full bg-zoom-blue text-sm font-semibold text-white">
-                {participant.display_name.slice(0, 1).toUpperCase()}
+                {participant.displayName.slice(0, 1).toUpperCase()}
               </span>
               <span className="min-w-0">
                 <span className="block truncate text-sm font-medium">
-                  {participant.display_name}
+                  {participant.displayName}{participant.isSelf ? " (You)" : ""}
                 </span>
                 <span className="block text-xs capitalize text-zoom-grey">
                   {participant.role}
+                  {participant.muted ? " · muted" : ""}
+                  {participant.videoOff ? " · video off" : ""}
                 </span>
               </span>
             </li>
@@ -81,8 +77,14 @@ export default function SidePanel({
             ) : (
               messages.map((message) => (
                 <div key={message.id} className="py-1.5 text-sm">
-                  <span className="font-semibold">{message.sender}: </span>
-                  <span>{message.text}</span>
+                  <span className="font-semibold">{message.sender} </span>
+                  <span className="text-xs text-zoom-grey">
+                    {new Date(message.sentAt).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                  <span className="block">{message.text}</span>
                 </div>
               ))
             )}
