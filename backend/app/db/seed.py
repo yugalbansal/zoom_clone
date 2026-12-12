@@ -10,12 +10,21 @@ from app.models.user import User, utcnow
 from app.services.auth import DEMO_EMAIL, DEMO_NAME, DEMO_PASSWORD
 
 
-def seed_if_empty(db: Session) -> None:
+def seed_if_empty(db: Session, app_env: str | None = None) -> None:
     """Insert sample data once, only when the database is empty.
 
     Hosting may wipe the SQLite file, so this runs on every startup and
-    quietly does nothing when data already exists.
+    quietly does nothing when data already exists. Production never
+    seeds: the sample accounts have passwords printed in the README,
+    and demo visitors get their own throwaway workspace from the demo
+    endpoint instead.
     """
+    if app_env is None:
+        from app.core.config import get_settings
+
+        app_env = get_settings().app_env
+    if app_env == "production":
+        return
     if db.scalar(select(func.count()).select_from(User)):
         return
 

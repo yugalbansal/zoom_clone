@@ -2,7 +2,16 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.ratelimit import check_rate_limit
-from app.core.security import clear_auth_cookie, get_current_user, issue_token, set_auth_cookie
+from app.core.security import (
+    clear_auth_cookie,
+    create_ws_ticket,
+    get_account_user,
+    get_current_user,
+    issue_token,
+    request_tokens,
+    revoke_token,
+    set_auth_cookie,
+)
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.auth import LoginRequest, SignupRequest, UpdateProfileRequest, UserResponse
@@ -24,7 +33,7 @@ def to_response(user: User) -> UserResponse:
         id=user.id,
         name=user.name,
         email=user.email,
-        is_demo=user.email == auth_service.DEMO_EMAIL,
+        is_demo=auth_service.is_demo_email(user.email),
         phone=getattr(user, "phone", "") or "",
         timezone=getattr(user, "timezone", "Asia/Kolkata") or "Asia/Kolkata",
         language=getattr(user, "language", "English") or "English",
@@ -60,7 +69,12 @@ def demo_login(request: Request, response: Response, db: Session = Depends(get_d
 
 
 @router.post("/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    # Revoke the presented token itself, not just the cookie: the SPA
+    # also holds the token as a Bearer fallback, and a copied token
+    # must stop working when its owner signs out.
+    for token in request_tokens(request):
+        revoke_token(token)
     clear_auth_cookie(response)
     return {"detail": "Logged out"}
 
@@ -69,7 +83,7 @@ def logout(response: Response):
 def logout_all(
     response: Response,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
     """Revoke every session cookie for this account, then clear this one.
 
@@ -88,11 +102,17 @@ def me(current_user: User = Depends(get_current_user)):
     return to_response(current_user)
 
 
+@router.post("/ws-ticket")
+def ws_ticket(current_user: User = Depends(get_current_user)):
+    """Mint a 60-second ticket for the meeting WebSocket handshake."""
+    return {"ticket": create_ws_ticket(current_user)}
+
+
 @router.patch("/me", response_model=UserResponse)
 def update_me(
     payload: UpdateProfileRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
     if payload.name is not None:
         current_user.name = payload.name

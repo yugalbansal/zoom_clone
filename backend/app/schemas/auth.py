@@ -1,15 +1,20 @@
 import re
+from typing import Annotated
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+# Names are stripped before the length check, so "   " cannot pass as a
+# one-character name and then be stored blank.
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
 
 class SignupRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: Name
     email: str = Field(max_length=255)
     # bcrypt caps at 72 bytes; reject longer passwords instead of truncating.
-    password: str = Field(min_length=8, max_length=72)
+    password: str = Field(min_length=10, max_length=72)
 
     @field_validator("email")
     @classmethod
@@ -19,10 +24,12 @@ class SignupRequest(BaseModel):
             raise ValueError("Enter a valid email address")
         return value
 
-    @field_validator("name")
+    @field_validator("password")
     @classmethod
-    def strip_name(cls, value: str) -> str:
-        return value.strip()
+    def validate_password(cls, value: str) -> str:
+        if not any(ch.isalpha() for ch in value) or not any(ch.isdigit() for ch in value):
+            raise ValueError("Password must contain at least one letter and one number")
+        return value
 
 
 class LoginRequest(BaseModel):
@@ -53,12 +60,7 @@ class UserResponse(BaseModel):
 
 
 class UpdateProfileRequest(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=120)
+    name: Name | None = None
     phone: str | None = Field(default=None, max_length=32)
     timezone: str | None = Field(default=None, max_length=64)
     language: str | None = Field(default=None, max_length=64)
-
-    @field_validator("name")
-    @classmethod
-    def strip_name(cls, value: str | None) -> str | None:
-        return value.strip() if isinstance(value, str) else value
