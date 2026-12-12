@@ -8,7 +8,7 @@ import { Bell, CalendarDays, ChevronDown, Contact, Ellipsis, Home, MessageSquare
 import { useAuth } from "@/lib/auth-context";
 
 const items = [
-  { label: "Home", href: "/dashboard", Icon: Home },
+  { label: "Home", href: "/wc/home", Icon: Home },
   { label: "Chat", href: "/chat", Icon: MessageSquare },
   { label: "Calendar", href: "/calendar", Icon: CalendarDays },
   { label: "Contacts", href: "/contacts", Icon: Contact },

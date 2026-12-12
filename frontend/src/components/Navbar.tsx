@@ -17,7 +17,7 @@ const hostOptions: { label: string; mode: HostMode }[] = [
 ];
 
 const webAppLinks = [
-  { label: "Home", href: "/dashboard", icon: Home },
+  { label: "Home", href: "/wc/home", icon: Home },
   { label: "Chat", href: "", icon: MessageSquare },
   { label: "Phone", href: "", icon: Phone },
   { label: "Meetings", href: "/dashboard#upcoming", icon: Video },

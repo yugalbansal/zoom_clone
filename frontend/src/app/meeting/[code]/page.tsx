@@ -89,7 +89,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       roomClosed.current = true;
       streamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
-      router.replace("/dashboard");
+      router.replace("/wc/home");
     }, [router]),
     onError: useCallback((message: string) => setNotice(message), []),
   });
@@ -235,7 +235,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     }
     streamRef.current?.getTracks().forEach((track) => track.stop());
     screenStreamRef.current?.getTracks().forEach((track) => track.stop());
-    router.push("/dashboard");
+    router.push("/wc/home");
   }
 
   async function endForEveryone() {
@@ -246,7 +246,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       streamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
       setConfirmEnd(false);
-      router.replace("/dashboard");
+      router.replace("/wc/home");
     } catch (err) {
       setNotice(err instanceof ApiError ? err.message : "Could not end the meeting.");
     } finally {
