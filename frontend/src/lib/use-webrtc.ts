@@ -102,11 +102,12 @@ interface UseWebRtcOptions {
   /** The shared whiteboard opened or closed for everyone. */
   onWhiteboardShare?: (enabled: boolean, byName: string, bySelf: boolean) => void;
   onReactionShown?: (peerId: string, emoji: string) => void;
+  /** Removal rotated the passcode; owner-only fresh invite secrets. */
+  onPasscodeRotated?: (passcode: string, numericPasscode: string, invitePwd: string) => void;
 }
 
 interface ServerPeer {
   peer_id: string;
-  user_id: number;
   display_name: string;
   role: "host" | "participant";
   muted: boolean;
@@ -121,7 +122,8 @@ interface ServerPeer {
 function toRoomPeer(peer: ServerPeer): RoomPeer {
   return {
     peerId: peer.peer_id,
-    userId: peer.user_id,
+    // The server no longer discloses account ids to other peers.
+    userId: 0,
     displayName: peer.display_name,
     role: peer.role,
     muted: peer.muted,
@@ -152,6 +154,8 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const [whiteboardOpenBy, setWhiteboardOpenBy] = useState<string | null>(null);
   const [linkStates, setLinkStates] = useState<Record<string, PeerLinkState>>({});
   const [relayAvailable, setRelayAvailable] = useState(false);
+  const [reconnectFailed, setReconnectFailed] = useState(false);
+  const connectRef = useRef<(() => void) | null>(null);
   const selfPeerIdRef = useRef<string | null>(null);
   const selfGroupRef = useRef(0);
   const groupsRef = useRef<Map<string, number>>(new Map());
@@ -185,11 +189,13 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const callbacksRef = useRef(options);
   callbacksRef.current = options;
 
-  const send = useCallback((message: Record<string, unknown>) => {
+  const send = useCallback((message: Record<string, unknown>): boolean => {
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(message));
+      return true;
     }
+    return false;
   }, []);
 
   const sendMediaState = useCallback(() => {
@@ -417,11 +423,18 @@ export function useWebRtc(options: UseWebRtcOptions) {
       } catch {
         return;
       }
+      // A malformed frame must never throw inside the handler and kill
+      // presence for the rest of the meeting.
+      if (!message || typeof message.type !== "string") return;
+      if (message.type === "welcome" && !Array.isArray(message.participants)) return;
+      if (message.type === "admitted" && message.participants !== undefined && !Array.isArray(message.participants)) return;
+      if (message.type === "peer-joined" && !(message.peer as ServerPeer | undefined)?.peer_id) return;
       const callbacks = callbacksRef.current;
 
       switch (message.type) {
         case "welcome": {
           reconnectAttemptsRef.current = 0;
+          setReconnectFailed(false);
           setConnected(true);
           setSelfPeerId(message.peer_id as string);
           setSelfRole(message.role as "host" | "participant");
@@ -648,6 +661,13 @@ export function useWebRtc(options: UseWebRtcOptions) {
         case "breakout-message":
           callbacks.onBreakoutMessage?.(message.from_name as string, message.text as string);
           break;
+        case "passcode-rotated":
+          callbacks.onPasscodeRotated?.(
+            message.passcode as string,
+            message.numeric_passcode as string,
+            message.invite_pwd as string,
+          );
+          break;
         case "breakouts": {
           const rooms = (message.rooms as string[]) ?? [];
           const groups = (message.groups as Record<string, number>) ?? {};
@@ -680,9 +700,19 @@ export function useWebRtc(options: UseWebRtcOptions) {
       }
     }
 
-    function connect() {
+    async function connect() {
+      // Mint a 60-second WS ticket so the session token never appears
+      // in a URL (and therefore never in proxy logs). If the ticket
+      // call fails, fall back to the cookie on the handshake.
+      let ticket: string | undefined;
+      try {
+        ticket = (await api.wsTicket()).ticket;
+      } catch {
+        ticket = undefined;
+      }
+      if (cancelled) return;
       const socket = new WebSocket(
-        meetingSocketUrl(options.code, options.displayName),
+        meetingSocketUrl(options.code, options.displayName, ticket),
       );
       socketRef.current = socket;
       socket.onmessage = handleMessage;
@@ -705,10 +735,15 @@ export function useWebRtc(options: UseWebRtcOptions) {
             connect,
             1000 * reconnectAttemptsRef.current,
           );
+        } else {
+          // Out of automatic retries: surface a manual Reconnect
+          // action instead of sitting on "Connecting…" forever.
+          setReconnectFailed(true);
         }
       };
     }
 
+    connectRef.current = () => { void connect(); };
     // Fetch TURN credentials first; fall back to STUN if that fails so
     // the meeting still works on networks that allow direct connections.
     api.iceServers()
@@ -755,8 +790,14 @@ export function useWebRtc(options: UseWebRtcOptions) {
     sendMediaState();
   }, [options.muted, options.videoOff, sendMediaState]);
 
+  const retryReconnect = useCallback(() => {
+    reconnectAttemptsRef.current = 0;
+    setReconnectFailed(false);
+    connectRef.current?.();
+  }, []);
+
   const sendChat = useCallback(
-    (text: string) => { if (chatEnabled) send({ type: "chat", text }); },
+    (text: string): boolean => (chatEnabled ? send({ type: "chat", text }) : false),
     [chatEnabled, send],
   );
   // Host actions update this tab at once: the server broadcasts the change
@@ -859,6 +900,8 @@ export function useWebRtc(options: UseWebRtcOptions) {
     shareWhiteboard,
     linkStates,
     relayAvailable,
+    reconnectFailed,
+    retryReconnect,
     updatePermissions,
     openBreakouts,
     closeBreakouts,

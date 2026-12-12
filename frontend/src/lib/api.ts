@@ -17,14 +17,20 @@ const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").rep
  * frontend (Vercel) and API (Railway) are on different sites, Safari and
  * incognito windows block that third-party cookie. Keeping the same JWT
  * here and sending it as a Bearer header makes sign-in work everywhere.
+ *
+ * The token lives in sessionStorage only (this tab, until it closes) —
+ * never localStorage — so a token cannot outlive the tab or be read by
+ * a later visit. The httpOnly cookie remains the durable session where
+ * the browser allows it.
  */
 const TOKEN_KEY = "zc:token";
+const GUEST_TOKEN_KEY = "zc:guest-token";
 
 /** Per-tab guest token first (invite joins), then the account token. */
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
   try {
-    return window.sessionStorage.getItem(TOKEN_KEY) ?? window.localStorage.getItem(TOKEN_KEY);
+    return window.sessionStorage.getItem(GUEST_TOKEN_KEY) ?? window.sessionStorage.getItem(TOKEN_KEY);
   } catch {
     return null;
   }
@@ -33,9 +39,13 @@ export function getToken(): string | null {
 export function setToken(token: string | null | undefined): void {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.removeItem(TOKEN_KEY);
-    if (token) window.localStorage.setItem(TOKEN_KEY, token);
-    else window.localStorage.removeItem(TOKEN_KEY);
+    // Clear any token an older build persisted in localStorage.
+    window.localStorage.removeItem(TOKEN_KEY);
+    if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
+    else {
+      window.sessionStorage.removeItem(TOKEN_KEY);
+      window.sessionStorage.removeItem(GUEST_TOKEN_KEY);
+    }
   } catch {
     // Storage can be disabled; the cookie still works where allowed.
   }
@@ -47,7 +57,7 @@ export function setToken(token: string | null | undefined): void {
  */
 function setGuestToken(token: string): void {
   try {
-    window.sessionStorage.setItem(TOKEN_KEY, token);
+    window.sessionStorage.setItem(GUEST_TOKEN_KEY, token);
   } catch {
     // Fall back to the cookie the API also set.
   }
@@ -71,12 +81,19 @@ export class ApiError extends Error {
   }
 }
 
+/** Fired when the API rejects the session mid-use (expired/revoked). */
+export const SESSION_EXPIRED_EVENT = "zc:session-expired";
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
   const token = getToken();
+  // A hung backend must not hang every loading state forever.
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), 15000);
   try {
     response = await fetch(`${API_URL}${path}`, {
       ...options,
+      signal: options.signal ?? timeout.signal,
       // Send the cookie where the browser allows it, and the Bearer token
       // for browsers that block cross-site cookies.
       credentials: "include",
@@ -86,13 +103,25 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         ...options.headers,
       },
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new ApiError(0, "The server took too long to respond. Please try again.");
+    }
     throw new ApiError(0, "Could not reach the server. Is the backend running?");
+  } finally {
+    clearTimeout(timer);
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail = body?.detail;
     const message = typeof detail === "string" ? detail : detail?.[0]?.msg;
+    if (response.status === 401 && !path.startsWith("/api/auth/")) {
+      // The session died mid-use: drop the dead token and let the auth
+      // layer send the user to sign in instead of leaving a signed-in
+      // shell that fails every action.
+      setToken(null);
+      if (typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
     throw new ApiError(response.status, typeof message === "string" ? message : "Something went wrong");
   }
   return response.json() as Promise<T>;
@@ -118,6 +147,10 @@ export interface SchedulePayload {
   join_anytime?: boolean;
   mute_on_entry?: boolean;
   auto_record?: boolean;
+  notes_enabled?: boolean;
+  ai_summary_enabled?: boolean;
+  ai_questions_enabled?: boolean;
+  use_personal_code?: boolean;
   invitees?: string;
   recurrence?: string;
   recurrence_every?: number;
@@ -143,6 +176,7 @@ export const api = {
     request<User>("/api/auth/logout-all", { method: "POST" }).finally(() => setToken(null)),
   updateProfile: (payload: { name?: string; phone?: string; timezone?: string; language?: string }) =>
     request<User>("/api/auth/me", { method: "PATCH", body: JSON.stringify(payload) }),
+  wsTicket: () => request<{ ticket: string }>("/api/auth/ws-ticket", { method: "POST" }),
 
   createInstantMeeting: () =>
     request<Meeting>("/api/meetings/instant", { method: "POST", body: JSON.stringify({}) }),
@@ -152,42 +186,42 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   updateMeeting: (code: string, payload: Partial<SchedulePayload>) =>
-    request<Meeting>(`/api/meetings/${code}`, {
+    request<Meeting>(`/api/meetings/${encodeURIComponent(code)}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
   deleteMeeting: (code: string) =>
-    request<{ detail: string }>(`/api/meetings/${code}`, { method: "DELETE" }),
+    request<{ detail: string }>(`/api/meetings/${encodeURIComponent(code)}`, { method: "DELETE" }),
   upcomingMeetings: () => request<Meeting[]>("/api/meetings/upcoming"),
   recentMeetings: () => request<Meeting[]>("/api/meetings/recent"),
   iceServers: () => request<{ ice_servers: RTCIceServer[]; relay: boolean }>("/api/rtc/ice-servers"),
-  getMeeting: (code: string) => request<Meeting>(`/api/meetings/${code}`),
-  getInviteMeeting: (code: string) => request<InviteMeeting>(`/api/meetings/${code}/invite`),
+  getMeeting: (code: string) => request<Meeting>(`/api/meetings/${encodeURIComponent(code)}`),
+  getInviteMeeting: (code: string) => request<InviteMeeting>(`/api/meetings/${encodeURIComponent(code)}/invite`),
   joinMeeting: (code: string, displayName: string, secret: JoinSecret = {}) =>
-    request<Meeting>(`/api/meetings/${code}/join`, {
+    request<Meeting>(`/api/meetings/${encodeURIComponent(code)}/join`, {
       method: "POST",
       body: JSON.stringify({ display_name: displayName, passcode: secret.passcode ?? "", pwd: secret.pwd ?? "" }),
     }),
   joinFromInvite: (code: string, displayName: string, secret: JoinSecret = {}) =>
-    request<Meeting>(`/api/meetings/${code}/invite-join`, {
+    request<Meeting>(`/api/meetings/${encodeURIComponent(code)}/invite-join`, {
       method: "POST",
       body: JSON.stringify({ display_name: displayName, passcode: secret.passcode ?? "", pwd: secret.pwd ?? "" }),
     }).then(keepGuestToken),
   leaveMeeting: (code: string) =>
-    request<Meeting>(`/api/meetings/${code}/leave`, { method: "POST" }),
+    request<Meeting>(`/api/meetings/${encodeURIComponent(code)}/leave`, { method: "POST" }),
   endMeeting: (code: string) =>
-    request<Meeting>(`/api/meetings/${code}/end`, { method: "POST" }),
+    request<Meeting>(`/api/meetings/${encodeURIComponent(code)}/end`, { method: "POST" }),
   participants: (code: string) =>
-    request<Participant[]>(`/api/meetings/${code}/participants`),
-  getNotes: (code: string) => request<MeetingNote>(`/api/meetings/${code}/notes`),
+    request<Participant[]>(`/api/meetings/${encodeURIComponent(code)}/participants`),
+  getNotes: (code: string) => request<MeetingNote>(`/api/meetings/${encodeURIComponent(code)}/notes`),
   saveNotes: (code: string, content: string, transcript: string) =>
-    request<MeetingNote>(`/api/meetings/${code}/notes`, {
+    request<MeetingNote>(`/api/meetings/${encodeURIComponent(code)}/notes`, {
       method: "PUT",
       body: JSON.stringify({ content, transcript }),
     }),
   listNotes: () => request<MeetingNote[]>("/api/meetings/notes"),
   sendFeedback: (code: string, rating: "good" | "bad", comment = "") =>
-    request<{ detail: string }>(`/api/meetings/${code}/feedback`, {
+    request<{ detail: string }>(`/api/meetings/${encodeURIComponent(code)}/feedback`, {
       method: "POST",
       body: JSON.stringify({ rating, comment }),
     }),
@@ -200,7 +234,7 @@ export const api = {
       body: JSON.stringify({ name, email }),
     }),
   deleteContact: (id: number) =>
-    request<{ detail: string }>(`/api/workspace/contacts/${id}`, { method: "DELETE" }),
+    request<{ detail: string }>(`/api/workspace/contacts/${encodeURIComponent(String(id))}`, { method: "DELETE" }),
   listChats: () => request<WorkspaceConversation[]>("/api/workspace/chats"),
   startChat: (peerName: string, peerEmail = "") =>
     request<WorkspaceConversation>("/api/workspace/chats", {
@@ -209,7 +243,7 @@ export const api = {
     }),
   sendChatMessage: (conversationId: number, text: string) =>
     request<{ id: number; sender: string; text: string; created_at: string }>(
-      `/api/workspace/chats/${conversationId}/messages`,
+      `/api/workspace/chats/${encodeURIComponent(String(conversationId))}/messages`,
       { method: "POST", body: JSON.stringify({ text }) },
     ),
 
@@ -221,10 +255,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getBookingPage: (slug: string) =>
-    request<BookingPageItem>(`/api/scheduler/booking-pages/${slug}`),
+    request<BookingPageItem>(`/api/scheduler/booking-pages/${encodeURIComponent(slug)}`),
   bookSlot: (slug: string, visitorName: string, startTime: string) =>
     request<{ meeting_code: string; formatted_code: string; title: string; start_time: string }>(
-      `/api/scheduler/booking-pages/${slug}/book`,
+      `/api/scheduler/booking-pages/${encodeURIComponent(slug)}/book`,
       { method: "POST", body: JSON.stringify({ visitor_name: visitorName, start_time: startTime }) },
     ),
   listPolls: () => request<AvailabilityPollItem[]>("/api/scheduler/polls"),
@@ -233,9 +267,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getPoll: (slug: string) => request<AvailabilityPollItem>(`/api/scheduler/polls/${slug}`),
+  getPoll: (slug: string) => request<AvailabilityPollItem>(`/api/scheduler/polls/${encodeURIComponent(slug)}`),
   answerPoll: (slug: string, responderName: string, chosenSlot: string) =>
-    request<{ detail: string }>(`/api/scheduler/polls/${slug}/answer`, {
+    request<{ detail: string }>(`/api/scheduler/polls/${encodeURIComponent(slug)}/answer`, {
       method: "POST",
       body: JSON.stringify({ responder_name: responderName, chosen_slot: chosenSlot }),
     }),
@@ -244,13 +278,13 @@ export const api = {
 /**
  * WebSocket URL for meeting signaling, derived from the API URL in one
  * place so production (https/wss) and local (http/ws) both work.
- * Browsers cannot set headers on a WebSocket, so the session token rides
- * as a query parameter (over wss in production); the cookie is a fallback.
+ * Browsers cannot set headers on a WebSocket, so a 60-second ticket
+ * (minted by /api/auth/ws-ticket) rides as a query parameter instead of
+ * the 7-day session token; the cookie remains a fallback.
  */
-export function meetingSocketUrl(code: string, displayName: string): string {
+export function meetingSocketUrl(code: string, displayName: string, ticket?: string): string {
   const base = API_URL.replace(/^http/, "ws");
   const params = new URLSearchParams({ display_name: displayName });
-  const token = getToken();
-  if (token) params.set("token", token);
-  return `${base}/api/ws/meetings/${code}?${params.toString()}`;
+  if (ticket) params.set("ticket", ticket);
+  return `${base}/api/ws/meetings/${encodeURIComponent(code)}?${params.toString()}`;
 }

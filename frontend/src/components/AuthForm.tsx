@@ -18,8 +18,8 @@ const benefits = [
   "Up to five two-minute video messages",
 ];
 const providers = ["SSO", "Apple", "Google", "Facebook", "Microsoft"];
-const terms = "";
-const privacy = "";
+const terms = "/terms";
+const privacy = "/privacy";
 
 export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const { login, signup, loading } = useAuth();
@@ -34,7 +34,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const birthStep = step === "birth-year";
-  const validYear = /^\d{4}$/.test(birthYear) && Number(birthYear) >= 1900 && Number(birthYear) <= new Date().getFullYear();
+  const validYear = /^\d{4}$/.test(birthYear) && Number(birthYear) >= 1900 && Number(birthYear) <= new Date().getFullYear() - 13;
   const title = birthStep ? "Get started with Zoom" : isSignup ? step === "email" ? "Sign up" : "Create your account" : "Sign in";
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -59,7 +59,10 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
     try {
       if (isSignup) await signup(name.trim(), email, password);
       else await login(email, password);
-      router.push("/dashboard");
+      // Return to where the user was headed; only same-site paths are
+      // honoured so the parameter cannot become an open redirect.
+      const next = new URLSearchParams(window.location.search).get("next");
+      router.push(next && next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong.");
       setSubmitting(false);
@@ -85,9 +88,9 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
           <details className="relative hidden text-zoom-blue sm:block">
             <summary className="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">English <ChevronDown size={14} aria-hidden /></summary>
             <div className="absolute right-0 top-full z-10 mt-2 grid min-w-36 gap-3 rounded-lg border border-zoom-border bg-white p-4 text-zoom-dark">
-              <Link href="/" className="hover:underline">English</Link>
-              <Link href="/" className="hover:underline">Español</Link>
-              <Link href="/" className="hover:underline">Français</Link>
+              <span aria-current="true" className="font-medium">English</span>
+              <span className="text-zoom-grey" title="Only English is available in this clone">Español</span>
+              <span className="text-zoom-grey" title="Only English is available in this clone">Français</span>
             </div>
           </details>
         </nav>
@@ -124,7 +127,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
             )}
             {step === "email" && (
               <label className="zoom-auth-field">
-                <span>{isSignup ? "Email address" : "Enter email, Zoom Mail or phone number"}</span>
+                <span>Email address</span>
                 <input autoFocus type="email" value={email} autoComplete={isSignup ? "email" : "username"} maxLength={255} required onChange={event => setEmail(event.target.value)} />
               </label>
             )}
@@ -137,7 +140,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
                 {isSignup && <label className="zoom-auth-field"><span>Full name</span><input autoFocus autoComplete="name" maxLength={120} value={name} required onChange={event => setName(event.target.value)} /></label>}
                 <label className="zoom-auth-field">
                   <span>Password</span>
-                  <input autoFocus={!isSignup} type={showPassword ? "text" : "password"} autoComplete={isSignup ? "new-password" : "current-password"} maxLength={128} minLength={isSignup ? 8 : undefined} value={password} required onChange={event => setPassword(event.target.value)} className="pr-16" />
+                  <input autoFocus={!isSignup} type={showPassword ? "text" : "password"} autoComplete={isSignup ? "new-password" : "current-password"} maxLength={72} minLength={isSignup ? 8 : undefined} value={password} required onChange={event => setPassword(event.target.value)} className="pr-16" />
                   <button type="button" onClick={() => setShowPassword(show => !show)} className="absolute bottom-2.5 right-3 text-sm text-zoom-grey hover:text-zoom-blue">{showPassword ? "Hide" : "Show"}</button>
                 </label>
               </>

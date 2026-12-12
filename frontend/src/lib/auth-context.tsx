@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { api, ApiError, setToken } from "./api";
+import { api, ApiError, getToken, SESSION_EXPIRED_EVENT, setToken } from "./api";
 import type { User } from "./types";
 
 interface AuthState {
@@ -53,6 +53,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (pendingSession.current) return pendingSession.current;
     setLoading(true);
     setSessionError("");
+    // A token existed before this check: its 401 means an expired or
+    // revoked real session. Silently swapping that user into the shared
+    // demo account would put their work in a workspace every visitor
+    // shares, so only a visitor with no token at all gets demo sign-in.
+    const hadToken = getToken() !== null;
     pendingSession.current = (async () => {
       try {
         setUser(await api.me());
@@ -60,6 +65,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (err instanceof ApiError && err.status === 401) {
           // A stale or revoked token must not shadow a fresh sign-in.
           setToken(null);
+          if (hadToken) {
+            setUser(null);
+            setSessionError("Your session expired or was signed out. Please sign in again.");
+            return;
+          }
           if (!explicitlySignedOut()) {
             try {
               setUser(await api.demoLogin());
@@ -83,6 +93,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => { void refreshSession(); }, [refreshSession]);
 
+  // A 401 mid-session (expired/revoked) clears the signed-in shell and
+  // sends the user to sign in, returning to the page they were on.
+  useEffect(() => {
+    function onExpired() {
+      setUser(null);
+      setSessionError("Your session expired or was signed out. Please sign in again.");
+      const path = window.location.pathname;
+      const publicPaths = ["/", "/login", "/signup", "/join", "/support", "/test"];
+      const isPublic = publicPaths.includes(path) || path.startsWith("/j/") || path.startsWith("/book/") || path.startsWith("/poll/");
+      if (!isPublic) {
+        window.location.assign(`/login?next=${encodeURIComponent(path)}`);
+      }
+    }
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, []);
+
   const login = useCallback(async (email: string, password: string) => {
     setUser(await api.login(email, password));
     rememberSignedOut(false);
@@ -103,6 +130,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     rememberSignedOut(true);
+    // Meeting entries hold passcodes; they must not survive sign-out.
+    try {
+      for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+        const key = window.sessionStorage.key(i);
+        if (key?.startsWith("meeting-entry:")) window.sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Storage unavailable; nothing to clear.
+    }
     try {
       await api.logout();
     } finally {
