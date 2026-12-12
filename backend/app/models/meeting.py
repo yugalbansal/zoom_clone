@@ -28,5 +28,25 @@ class Meeting(Base):
     status: Mapped[str] = mapped_column(String(20), default="scheduled", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
+    # Security / admission options (schedule form). The passcode is a shared
+    # meeting secret that Zoom shows in the invite and meeting details, so
+    # it is stored as text (unlike account passwords, which are hashed).
+    # It authenticates entry to one meeting only, not an account.
+    passcode: Mapped[str] = mapped_column(String(16), default="", nullable=False, server_default="")
+    waiting_room_enabled: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    host_video_on: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    participant_video_on: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    chat_enabled: Mapped[bool] = mapped_column(Integer, default=1, nullable=False, server_default="1")
+    join_anytime: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    mute_on_entry: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    auto_record: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    locked: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    # Recurring series: occurrences share a parent id (the first occurrence).
+    recurrence_parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    recurrence_rule: Mapped[str] = mapped_column(String(255), default="", nullable=False, server_default="")
+    # Comma-separated invitee emails (lowercased). Informational for now:
+    # Zoom would email them; this clone records who was invited.
+    invitees: Mapped[str] = mapped_column(Text, default="", nullable=False, server_default="")
+
     host = relationship("User", back_populates="meetings")
     participants = relationship("Participant", back_populates="meeting", cascade="all, delete-orphan")

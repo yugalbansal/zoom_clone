@@ -19,6 +19,19 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    # Profile preferences (profile page).
+    phone: Mapped[str] = mapped_column(String(32), default="", nullable=False, server_default="")
+    timezone: Mapped[str] = mapped_column(
+        String(64), default="Asia/Kolkata", nullable=False, server_default="Asia/Kolkata"
+    )
+    language: Mapped[str] = mapped_column(String(64), default="English", nullable=False, server_default="English")
+    # Bumped to revoke every outstanding session cookie ("sign out of all").
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    # Personal Meeting ID shown on the profile page ("Use this ID for
+    # instant meetings"); minted at registration, 11 digits like a meeting.
+    personal_meeting_code: Mapped[str] = mapped_column(
+        String(11), default="", nullable=False, server_default=""
+    )
 
     meetings = relationship("Meeting", back_populates="host")
     participations = relationship("Participant", back_populates="user")
