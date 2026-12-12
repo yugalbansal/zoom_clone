@@ -9,21 +9,25 @@ import type { Meeting } from "@/lib/types";
 interface ScheduleMeetingModalProps {
   onClose: () => void;
   onScheduled: () => void;
+  /** Prefilled start (e.g. the calendar cell the user clicked). */
+  initialStart?: Date;
 }
 
-function defaultDateTime(): string {
-  const date = new Date(Date.now() + 30 * 60 * 1000);
+function defaultDateTime(initial?: Date): string {
+  const date = initial ? new Date(initial) : new Date(Date.now() + 30 * 60 * 1000);
   date.setSeconds(0, 0);
   // datetime-local wants local time without a timezone suffix.
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleMeetingModalProps) {
+export default function ScheduleMeetingModal({ onClose, onScheduled, initialStart }: ScheduleMeetingModalProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [startTime, setStartTime] = useState(defaultDateTime);
+  const [startTime, setStartTime] = useState(() => defaultDateTime(initialStart));
   const [duration, setDuration] = useState(30);
+  const [passcodeEnabled, setPasscodeEnabled] = useState(true);
+  const [waitingRoom, setWaitingRoom] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [created, setCreated] = useState<Meeting | null>(null);
@@ -42,6 +46,8 @@ export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleM
         description: description.trim(),
         start_time: new Date(startTime).toISOString(),
         duration_minutes: duration,
+        passcode_enabled: passcodeEnabled,
+        waiting_room: waitingRoom,
       });
       setCreated(meeting);
       onScheduled();
@@ -127,6 +133,16 @@ export default function ScheduleMeetingModal({ onClose, onScheduled }: ScheduleM
                 </option>
               ))}
             </select>
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={passcodeEnabled} onChange={(event) => setPasscodeEnabled(event.target.checked)} className="accent-zoom-blue" />
+            Require passcode
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={waitingRoom} onChange={(event) => setWaitingRoom(event.target.checked)} className="accent-zoom-blue" />
+            Waiting room
           </label>
         </div>
         {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}

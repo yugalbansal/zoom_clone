@@ -13,7 +13,38 @@ function icsStamp(date: Date): string {
 }
 
 function escapeIcs(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/([,;])/g, "\\$1");
+  // CR and other control characters must never reach the file: a raw
+  // CR would start a forged calendar property (header injection).
+  const clean = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ");
+  return clean
+    .replace(/\\/g, "\\\\")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/\n/g, "\\n")
+    .replace(/([,;])/g, "\\$1");
+}
+
+/** Fold long content lines to 75 octets per RFC 5545. */
+function foldIcsLine(line: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) return line;
+  const parts: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const char of line) {
+    const size = encoder.encode(char).length;
+    const limit = parts.length === 0 ? 75 : 74;
+    if (currentBytes + size > limit && current) {
+      parts.push(current);
+      current = char;
+      currentBytes = size;
+    } else {
+      current += char;
+      currentBytes += size;
+    }
+  }
+  if (current) parts.push(current);
+  return parts.join("\r\n ");
 }
 
 export function inviteUrl(code: string, pwd = ""): string {
@@ -58,7 +89,7 @@ export function downloadIcs(meeting: Meeting): void {
     "END:VEVENT",
     "END:VCALENDAR",
   ];
-  const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
+  const blob = new Blob([lines.map(foldIcsLine).join("\r\n")], { type: "text/calendar;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

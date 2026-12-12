@@ -29,6 +29,15 @@ function toUtcIso(dateValue: string, hourValue: string, minuteValue: string, per
   return new Date(localTimestamp - (displayedTimestamp - localTimestamp)).toISOString();
 }
 
+const TIMEZONE_OPTIONS: [string, string][] = [
+  ["Asia/Kolkata", "(GMT+5:30) Mumbai, Kolkata, New Delhi"],
+  ["America/Los_Angeles", "(GMT-8:00) Pacific Time (US and Canada)"],
+  ["America/New_York", "(GMT-5:00) Eastern Time (US and Canada)"],
+  ["Europe/London", "(GMT+0:00) London"],
+  ["Europe/Paris", "(GMT+1:00) Amsterdam, Berlin, Rome"],
+  ["Asia/Tokyo", "(GMT+9:00) Osaka, Sapporo, Tokyo"],
+];
+
 const field = "h-9 min-w-0 rounded-xl border border-zoom-schedule-field-border bg-white px-3 text-sm text-zoom-dark outline-none focus:border-zoom-schedule-action focus:ring-1 focus:ring-zoom-schedule-action";
 const rowLabel = "pt-2 text-sm text-zoom-dark";
 
@@ -45,11 +54,26 @@ export default function ScheduleMeetingPage() {
   const [period, setPeriod] = useState(initial.period);
   const [durationHours, setDurationHours] = useState(0);
   const [durationMinutes, setDurationMinutes] = useState(40);
-  const [timezone, setTimezone] = useState("Asia/Kolkata");
+  // Default to the browser's own zone: the initial date/time above is
+  // browser-local wall time, so interpreting it in a fixed foreign
+  // zone would silently move the meeting hours into the past.
+  const browserTimezone = useMemo(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata",
+    [],
+  );
+  const timezoneOptions = TIMEZONE_OPTIONS.some(([value]) => value === browserTimezone)
+    ? TIMEZONE_OPTIONS
+    : [[browserTimezone, browserTimezone] as [string, string], ...TIMEZONE_OPTIONS];
+  const [timezone, setTimezone] = useState(browserTimezone);
   const [invitees, setInvitees] = useState("");
   const [recurring, setRecurring] = useState(false);
+  const [recurrence, setRecurrence] = useState("weekly");
+  const [recurrenceEvery, setRecurrenceEvery] = useState(1);
+  const [usePersonalCode, setUsePersonalCode] = useState(false);
   const [passcodeEnabled, setPasscodeEnabled] = useState(true);
-  const [passcode, setPasscode] = useState("FL1REf");
+  // A fresh passcode per form, shown to the host and sent as-is: the
+  // value on screen must be the value invitees are asked for.
+  const [passcode, setPasscode] = useState(() => Math.random().toString(36).slice(2, 8));
   const [waitingRoom, setWaitingRoom] = useState(false);
   const [encryption, setEncryption] = useState("enhanced");
   const [autoAi, setAutoAi] = useState(false);
@@ -60,6 +84,10 @@ export default function ScheduleMeetingPage() {
   const [hostVideo, setHostVideo] = useState("off");
   const [participantVideo, setParticipantVideo] = useState("off");
   const [advanced, setAdvanced] = useState(false);
+  const [joinAnytime, setJoinAnytime] = useState(false);
+  const [muteOnEntry, setMuteOnEntry] = useState(false);
+  const [autoRecord, setAutoRecord] = useState(false);
+  const [notice, setNotice] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [created, setCreated] = useState<Meeting | null>(null);
@@ -73,8 +101,32 @@ export default function ScheduleMeetingPage() {
     if (duration < 5) { setError("Choose a meeting duration of at least 5 minutes."); return; }
     setSubmitting(true);
     try {
-      const meeting = await api.scheduleMeeting({ title: title.trim(), description: description.trim(), start_time: toUtcIso(date, hour, minute, period, timezone), duration_minutes: duration });
-      router.push(`/meetings/${meeting.meeting_code}`);
+      // Every control on this form maps to a field the backend stores;
+      // nothing the host set here may be silently dropped.
+      const meeting = await api.scheduleMeeting({
+        title: title.trim(),
+        description: description.trim(),
+        start_time: toUtcIso(date, hour, minute, period, timezone),
+        duration_minutes: duration,
+        passcode_enabled: passcodeEnabled,
+        passcode: passcodeEnabled ? passcode.trim() : "",
+        waiting_room: waitingRoom,
+        host_video_on: hostVideo === "on",
+        participant_video_on: participantVideo === "on",
+        chat_enabled: allowChat,
+        join_anytime: joinAnytime,
+        mute_on_entry: muteOnEntry,
+        auto_record: autoRecord,
+        notes_enabled: allowNotes,
+        ai_summary_enabled: autoAi && autoSummary,
+        ai_questions_enabled: autoAi && autoQuestions,
+        use_personal_code: usePersonalCode,
+        invitees: invitees.trim(),
+        recurrence: recurring ? recurrence : "",
+        recurrence_every: recurrenceEvery,
+        recurrence_count: 4,
+      });
+      setCreated(meeting);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not schedule the meeting.");
     } finally {
@@ -125,33 +177,34 @@ export default function ScheduleMeetingPage() {
 
                   <div className="rounded-xl border border-zoom-schedule-warning-border bg-zoom-schedule-warning px-4 py-3 text-sm"><p className="flex gap-3"><AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-600" aria-hidden /><span>You can schedule meetings for up to 40 minutes each with your current Basic plan. Need more time? <Link href="/profile" className="text-zoom-blue">Upgrade to Zoom Workplace Pro</Link></span></p></div>
 
-                  <div className={rowClass}><label className={rowLabel} htmlFor="timezone">Time Zone</label><select id="timezone" className={`${selectClass} w-full sm:max-w-[490px]`} value={timezone} onChange={event => setTimezone(event.target.value)}><option value="Asia/Kolkata">(GMT+5:30) Mumbai, Kolkata, New Delhi</option><option value="America/Los_Angeles">(GMT-8:00) Pacific Time (US and Canada)</option><option value="America/New_York">(GMT-5:00) Eastern Time (US and Canada)</option><option value="Europe/London">(GMT+0:00) London</option><option value="Europe/Paris">(GMT+1:00) Amsterdam, Berlin, Rome</option><option value="Asia/Tokyo">(GMT+9:00) Osaka, Sapporo, Tokyo</option></select></div>
+                  <div className={rowClass}><label className={rowLabel} htmlFor="timezone">Time Zone</label><select id="timezone" className={`${selectClass} w-full sm:max-w-[490px]`} value={timezone} onChange={event => setTimezone(event.target.value)}>{timezoneOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
                   <div className={rowClass}><span /><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={recurring} onChange={event => setRecurring(event.target.checked)} className="accent-zoom-schedule-action" />Recurring meeting</label></div>
-                  {recurring && <div className={rowClass}><span /><div className="flex gap-3"><select className={field}><option>Weekly</option><option>Daily</option><option>Monthly</option></select><select className={field}><option>Every 1 week</option><option>Every 2 weeks</option><option>Every 3 weeks</option></select></div></div>}
+                  {recurring && <div className={rowClass}><span /><div className="flex gap-3"><select aria-label="Recurrence" className={field} value={recurrence} onChange={event => setRecurrence(event.target.value)}><option value="weekly">Weekly</option><option value="daily">Daily</option><option value="monthly">Monthly</option></select><select aria-label="Recurrence interval" className={field} value={recurrenceEvery} onChange={event => setRecurrenceEvery(Number(event.target.value))}><option value={1}>Every 1</option><option value={2}>Every 2</option><option value={3}>Every 3</option></select></div></div>}
                   <div className={rowClass}><label className={rowLabel} htmlFor="invitees">Invitees</label><input id="invitees" className={`${field} w-full sm:max-w-[490px]`} value={invitees} onChange={event => setInvitees(event.target.value)} placeholder="Enter user names or email addresses" /></div>
                   <div className={rowClass}><span /><div className="rounded-xl border border-zoom-schedule-warning-border bg-zoom-schedule-warning px-4 py-3 text-sm"><p className="flex gap-3"><AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-600" aria-hidden /><span>Participants won’t receive this meeting invite until your calendar is connected.<br /><button type="button" onClick={() => router.push("/calendar")} className="text-zoom-blue">Connect calendar</button></span></p></div></div>
 
                   <div className="mt-8 border-t border-zoom-schedule-divider pt-6">
-                    <div className={rowClass}><span className={rowLabel}>Meeting ID</span><div className="flex flex-wrap gap-x-7 gap-y-2 text-sm"><label className="flex items-center gap-2"><input type="radio" name="meetingId" defaultChecked className="accent-zoom-schedule-action" />Generate Automatically</label><label className="flex items-center gap-2 text-zoom-schedule-ink-soft"><input type="radio" name="meetingId" className="accent-zoom-schedule-action" />Personal Meeting ID 560 032 9163</label></div></div>
-                    <div className={`${rowClass} mt-5`}><label className={rowLabel} htmlFor="template">Template</label><select id="template" className={`${selectClass} w-full sm:max-w-[490px]`}><option>Select a template</option><option>Weekly team sync</option><option>Project review</option></select></div>
-                    <div className={`${rowClass} mt-5`}><span className={rowLabel}>Whiteboard <Info size={13} className="ml-1 inline text-zoom-schedule-help" /></span><div><button type="button" className="rounded-xl bg-zoom-schedule-action-surface px-4 py-2 text-sm text-zoom-blue">▱ Add Whiteboard</button></div></div>
-                    <div className={`${rowClass} mt-5`}><span className={rowLabel}>Docs</span><div><button type="button" className="rounded-xl bg-zoom-schedule-action-surface px-4 py-2 text-sm text-zoom-blue">▤ Add Docs</button></div></div>
+                    <div className={rowClass}><span className={rowLabel}>Meeting ID</span><div className="flex flex-wrap gap-x-7 gap-y-2 text-sm"><label className="flex items-center gap-2"><input type="radio" name="meetingId" checked={!usePersonalCode} onChange={() => setUsePersonalCode(false)} className="accent-zoom-schedule-action" />Generate Automatically</label><label className="flex items-center gap-2 text-zoom-schedule-ink-soft"><input type="radio" name="meetingId" checked={usePersonalCode} onChange={() => setUsePersonalCode(true)} disabled={!user?.personal_meeting_code} className="accent-zoom-schedule-action" />Personal Meeting ID {user?.personal_meeting_formatted || "—"}</label></div></div>
+                    <div className={`${rowClass} mt-5`}><label className={rowLabel} htmlFor="template">Template</label><select id="template" className={`${selectClass} w-full sm:max-w-[490px]`} defaultValue="" onChange={event => { const templates: Record<string, { title: string; description: string }> = { sync: { title: "Weekly team sync", description: "Status updates, blockers and plans for the week." }, review: { title: "Project review", description: "Review progress, risks and next milestones." } }; const picked = templates[event.target.value]; if (picked) { setTitle(picked.title); setDescription(picked.description); setShowDescription(true); } }}><option value="">Select a template</option><option value="sync">Weekly team sync</option><option value="review">Project review</option></select></div>
+                    <div className={`${rowClass} mt-5`}><span className={rowLabel}>Whiteboard <Info size={13} className="ml-1 inline text-zoom-schedule-help" /></span><div><button type="button" onClick={() => setNotice("The shared whiteboard opens from inside the meeting room (Share → Whiteboard).")} className="rounded-xl bg-zoom-schedule-action-surface px-4 py-2 text-sm text-zoom-blue">▱ Add Whiteboard</button></div></div>
+                    <div className={`${rowClass} mt-5`}><span className={rowLabel}>Docs</span><div><button type="button" onClick={() => setNotice("Meeting notes are built in: open My Notes in the meeting room to write and save notes for this meeting.")} className="rounded-xl bg-zoom-schedule-action-surface px-4 py-2 text-sm text-zoom-blue">▤ Add Docs</button></div></div>
                     <div className={`${rowClass} mt-5`}><span className={rowLabel}>Security</span><div className="space-y-3 text-sm">
                       <div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2"><input type="checkbox" checked={passcodeEnabled} onChange={event => setPasscodeEnabled(event.target.checked)} className="accent-zoom-schedule-action" />Passcode</label><input aria-label="Passcode" value={passcode} onChange={event => setPasscode(event.target.value)} disabled={!passcodeEnabled} className={`${field} w-[200px] disabled:bg-zoom-schedule-disabled-surface disabled:text-zoom-schedule-disabled-ink`} /></div>
                       <p className="pl-6 text-sm text-zoom-schedule-muted">Only users who have the invite link or passcode can join the meeting</p>
                       <label className="block"><input type="checkbox" checked={waitingRoom} onChange={event => setWaitingRoom(event.target.checked)} className="mr-2 accent-zoom-schedule-action" />Waiting Room</label><p className="pl-6 text-sm text-zoom-schedule-muted">Only users admitted by the host can join the meeting</p>
                     </div></div>
                     <div className="my-7 border-t border-zoom-schedule-divider" />
-                    <div className={rowClass}><span className={rowLabel}>Encryption</span><div className="flex flex-wrap gap-x-8 gap-y-3 text-sm"><label className="flex items-center gap-2"><input type="radio" name="encryption" checked={encryption === "enhanced"} onChange={() => setEncryption("enhanced")} className="accent-zoom-schedule-action" /><span className="text-green-600">⬟</span>Enhanced encryption</label><label className="flex items-center gap-2"><input type="radio" name="encryption" checked={encryption === "e2e"} onChange={() => setEncryption("e2e")} className="accent-zoom-schedule-action" /><span className="text-green-600">⬟</span>End-to-end encryption</label></div></div>
+                    <div className={rowClass}><span className={rowLabel}>Encryption</span><div className="flex flex-wrap gap-x-8 gap-y-3 text-sm"><label className="flex items-center gap-2"><input type="radio" name="encryption" checked={encryption === "enhanced"} onChange={() => setEncryption("enhanced")} className="accent-zoom-schedule-action" /><span className="text-green-600">⬟</span>Enhanced encryption</label><label className="flex items-center gap-2 text-zoom-schedule-muted"><input type="radio" name="encryption" disabled className="accent-zoom-schedule-action" /><span className="text-green-600">⬟</span>End-to-end encryption (not available in this clone)</label></div></div>
                     <div className={`${rowClass} mt-6`}><span className={rowLabel}>Zoom AI</span><div className="space-y-3 text-sm"><strong className="block">Zoom AI</strong><label className="flex items-center gap-2"><input type="checkbox" checked={autoAi} onChange={event => { setAutoAi(event.target.checked); if (!event.target.checked) { setAutoQuestions(false); setAutoSummary(false); } }} className="accent-zoom-schedule-action" />Automatically start Zoom AI</label><label className="ml-6 flex items-center gap-2"><input type="checkbox" checked={autoQuestions} onChange={event => setAutoQuestions(event.target.checked)} disabled={!autoAi} className="accent-zoom-schedule-action" />Automatically start meeting questions</label><label className="ml-6 flex items-center gap-2"><input type="checkbox" checked={autoSummary} onChange={event => setAutoSummary(event.target.checked)} disabled={!autoAi} className="accent-zoom-schedule-action" />Automatically start meeting summary</label><p className="ml-6 text-zoom-blue">Enable and auto-start summaries and questions for this and all future meetings.</p></div></div>
-                    <div className={`${rowClass} mt-6`}><span className={rowLabel}>Workflow</span><button type="button" className="text-left text-sm text-zoom-blue">Attach workflow to this meeting</button></div>
+                    <div className={`${rowClass} mt-6`}><span className={rowLabel}>Workflow</span><button type="button" onClick={() => setNotice("Workflows are not part of this clone; meeting notes, chat and the AI summary cover the in-meeting follow-up tools.")} className="text-left text-sm text-zoom-blue">Attach workflow to this meeting</button></div>
                     <div className={`${rowClass} mt-6`}><span className={rowLabel}>My Notes</span><div className="space-y-3 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={allowNotes} onChange={event => setAllowNotes(event.target.checked)} className="accent-zoom-schedule-action" />Allow participants to transcribe meeting with My Notes</label><label className="ml-6 flex items-center gap-2"><input type="radio" name="notesAudience" className="accent-zoom-schedule-action" />Only participants in your organization</label><label className="ml-6 flex items-center gap-2"><input type="radio" name="notesAudience" defaultChecked className="accent-zoom-schedule-action" />All participants</label></div></div>
                     <div className={`${rowClass} mt-6`}><span className={rowLabel}>Meeting chat</span><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={allowChat} onChange={event => setAllowChat(event.target.checked)} className="accent-zoom-schedule-action" />Allow users to access meeting chats before and after the meeting</label></div>
                     <div className={`${rowClass} mt-6`}><span className={rowLabel}>Video</span><div className="space-y-3 text-sm"><div className="grid grid-cols-[110px_auto_auto] items-center gap-4"><span>Host</span><label><input type="radio" name="hostVideo" checked={hostVideo === "on"} onChange={() => setHostVideo("on")} className="mr-2 accent-zoom-schedule-action" />on</label><label><input type="radio" name="hostVideo" checked={hostVideo === "off"} onChange={() => setHostVideo("off")} className="mr-2 accent-zoom-schedule-action" />off</label></div><div className="grid grid-cols-[110px_auto_auto] items-center gap-4"><span>Participant</span><label><input type="radio" name="participantVideo" checked={participantVideo === "on"} onChange={() => setParticipantVideo("on")} className="mr-2 accent-zoom-schedule-action" />on</label><label><input type="radio" name="participantVideo" checked={participantVideo === "off"} onChange={() => setParticipantVideo("off")} className="mr-2 accent-zoom-schedule-action" />off</label></div></div></div>
                     <div className={`${rowClass} mt-6`}><span className={rowLabel}>Options</span><button type="button" onClick={() => setAdvanced(!advanced)} className="justify-self-start text-sm text-zoom-blue">{advanced ? "Hide" : "Show"}</button></div>
-                    {advanced && <div className="ml-0 mt-4 space-y-3 text-sm sm:ml-[170px]"><label className="flex items-center gap-2"><input type="checkbox" className="accent-zoom-schedule-action" />Allow participants to join anytime</label><label className="flex items-center gap-2"><input type="checkbox" className="accent-zoom-schedule-action" />Mute participants upon entry</label><label className="flex items-center gap-2"><input type="checkbox" className="accent-zoom-schedule-action" />Automatically record meeting</label></div>}
+                    {advanced && <div className="ml-0 mt-4 space-y-3 text-sm sm:ml-[170px]"><label className="flex items-center gap-2"><input type="checkbox" checked={joinAnytime} onChange={event => setJoinAnytime(event.target.checked)} className="accent-zoom-schedule-action" />Allow participants to join anytime</label><label className="flex items-center gap-2"><input type="checkbox" checked={muteOnEntry} onChange={event => setMuteOnEntry(event.target.checked)} className="accent-zoom-schedule-action" />Mute participants upon entry</label><label className="flex items-center gap-2"><input type="checkbox" checked={autoRecord} onChange={event => setAutoRecord(event.target.checked)} className="accent-zoom-schedule-action" />Automatically record meeting</label></div>}
                   </div>
                 </div>
+                {notice && <p role="status" className="mt-5 rounded-lg bg-blue-50 px-4 py-3 text-sm text-zoom-dark">{notice}</p>}
                 {error && <p role="alert" className="mt-5 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
                 <div className="mt-8 flex gap-2 sm:ml-[170px]"><button type="submit" disabled={submitting || !user} className="rounded-xl bg-zoom-schedule-action px-5 py-2 text-sm font-semibold text-white hover:bg-zoom-schedule-action-hover disabled:opacity-60">{submitting ? "Saving…" : "Save"}</button><button type="button" onClick={() => router.push("/dashboard")} className="rounded-xl bg-zoom-work-field px-5 py-2 text-sm text-zoom-blue">Cancel</button></div>
               </form>
