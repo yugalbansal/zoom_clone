@@ -25,6 +25,12 @@ CLIENT_MESSAGE_TYPES = {
     "media-state",
     "mute-all",
     "remove-participant",
+    "admit-participant",
+    "raise-hand",
+    "reaction",
+    "waiting-room",
+    "lock-meeting",
+    "chat-permission",
 }
 # Relayed only to the addressed peer, never broadcast: an offer meant for
 # one peer is meaningless (and a privacy leak) to everyone else.
@@ -40,6 +46,10 @@ class Peer:
     websocket: WebSocket
     muted: bool = False
     video_off: bool = False
+    hand_raised: bool = False
+    # "admitted" peers are in the room; "waiting" peers hold a socket but
+    # receive/send no media or chat until the host admits them.
+    admission: str = "admitted"
 
     def to_public(self) -> dict:
         """What other clients may see. Never expose the socket or email."""
@@ -50,6 +60,8 @@ class Peer:
             "role": self.role,
             "muted": self.muted,
             "video_off": self.video_off,
+            "hand_raised": self.hand_raised,
+            "admission": self.admission,
         }
 
 
@@ -114,7 +126,9 @@ async def broadcast(
     meeting_code: str, message: dict, exclude_peer_id: str | None = None
 ) -> None:
     for peer in registry.peers(meeting_code):
-        if peer.peer_id != exclude_peer_id:
+        # The waiting room is a security boundary: waiting peers do not
+        # receive chat, peer identities, media state, or meeting controls.
+        if peer.peer_id != exclude_peer_id and peer.admission == "admitted":
             await send(peer, message)
 
 
@@ -148,6 +162,17 @@ def validate_client_message(raw: object) -> dict | None:
             return None
     if message_type == "remove-participant":
         if not isinstance(raw.get("peer_id"), str) or not raw["peer_id"]:
+            return None
+    if message_type == "admit-participant":
+        if not isinstance(raw.get("peer_id"), str) or not raw["peer_id"]:
+            return None
+    if message_type == "raise-hand":
+        if not isinstance(raw.get("raised"), bool):
+            return None
+    if message_type == "reaction" and raw.get("emoji") not in {"👏", "👍", "❤️", "😂", "🎉", "☝️"}:
+        return None
+    if message_type in ("waiting-room", "lock-meeting", "chat-permission"):
+        if not isinstance(raw.get("enabled"), bool):
             return None
     return raw
 

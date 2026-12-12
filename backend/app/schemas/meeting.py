@@ -1,11 +1,26 @@
-from datetime import datetime
+import re
+import secrets
+from datetime import datetime, timedelta
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.models.meeting import Meeting
 from app.models.user import User
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _normalise_invitees(raw: str) -> str:
+    """Split on commas/semicolons/spaces, keep plausible emails, lowercase."""
+    parts = re.split(r"[,\s;]+", raw or "")
+    seen: list[str] = []
+    for part in parts:
+        value = part.strip().lower()
+        if value and EMAIL_RE.match(value) and value not in seen:
+            seen.append(value)
+    return ",".join(seen[:50])
 
 
 class InstantMeetingRequest(BaseModel):
@@ -17,10 +32,64 @@ class ScheduleMeetingRequest(BaseModel):
     description: str = Field(default="", max_length=2000)
     start_time: datetime
     duration_minutes: int = Field(default=30, ge=5, le=1440)
+    # Security / admission options from the schedule form.
+    passcode_enabled: bool = True
+    passcode: str = Field(default="", max_length=16)
+    waiting_room: bool = False
+    host_video_on: bool = False
+    participant_video_on: bool = False
+    chat_enabled: bool = True
+    join_anytime: bool = False
+    mute_on_entry: bool = False
+    auto_record: bool = False
+    invitees: str = Field(default="", max_length=2000)
+    # Recurring series: "daily" | "weekly" | "monthly", every N, N times.
+    recurrence: str = Field(default="", max_length=16)
+    recurrence_every: int = Field(default=1, ge=1, le=12)
+    recurrence_count: int = Field(default=4, ge=1, le=52)
+
+    @field_validator("invitees")
+    @classmethod
+    def normalise_invitees(cls, value: str) -> str:
+        return _normalise_invitees(value)
+
+    @field_validator("passcode")
+    @classmethod
+    def strip_passcode(cls, value: str) -> str:
+        return (value or "").strip()
+
+    @field_validator("recurrence")
+    @classmethod
+    def normalise_recurrence(cls, value: str) -> str:
+        value = (value or "").strip().lower()
+        return value if value in ("daily", "weekly", "monthly") else ""
+
+
+class UpdateMeetingRequest(BaseModel):
+    title: Annotated[str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] = None
+    description: str | None = Field(default=None, max_length=2000)
+    start_time: datetime | None = None
+    duration_minutes: int | None = Field(default=None, ge=5, le=1440)
+    passcode_enabled: bool | None = None
+    passcode: str | None = Field(default=None, max_length=16)
+    waiting_room: bool | None = None
+    host_video_on: bool | None = None
+    participant_video_on: bool | None = None
+    chat_enabled: bool | None = None
+    join_anytime: bool | None = None
+    mute_on_entry: bool | None = None
+    auto_record: bool | None = None
+    invitees: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("invitees")
+    @classmethod
+    def normalise_invitees(cls, value: str | None) -> str | None:
+        return _normalise_invitees(value) if isinstance(value, str) else value
 
 
 class JoinMeetingRequest(BaseModel):
     display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    passcode: str = Field(default="", max_length=16)
 
 
 class MeetingResponse(BaseModel):
@@ -37,6 +106,41 @@ class MeetingResponse(BaseModel):
     host_name: str
     is_host: bool
     created_at: datetime
+    # Security / admission options. The passcode is only returned to the
+    # host (they created it); guests learn *that* one is required, not it.
+    has_passcode: bool = False
+    passcode: str = ""
+    waiting_room: bool = False
+    locked: bool = False
+    host_video_on: bool = False
+    participant_video_on: bool = False
+    chat_enabled: bool = True
+    join_anytime: bool = False
+    mute_on_entry: bool = False
+    auto_record: bool = False
+    invitees: list[str] = []
+    recurrence_rule: str = ""
+    recurrence_parent_id: int | None = None
+    # True for the current viewer when they are in this meeting's waiting
+    # room (joined but not yet admitted by the host).
+    is_waiting: bool = False
+
+
+class InviteMeetingResponse(BaseModel):
+    """Minimal public lookup for the signed-out join page: enough to show
+    "title · Hosted by X" and whether a passcode/waiting room applies —
+    never the passcode itself, invitee list, or internal ids."""
+
+    meeting_code: str
+    formatted_code: str
+    title: str
+    host_name: str
+    status: str
+    type: str
+    start_time: datetime
+    duration_minutes: int
+    has_passcode: bool = False
+    waiting_room: bool = False
 
 
 class ParticipantResponse(BaseModel):
@@ -44,6 +148,7 @@ class ParticipantResponse(BaseModel):
     display_name: str
     role: str
     joined_at: datetime
+    admission: str = "admitted"
 
     model_config = {"from_attributes": True}
 
@@ -53,7 +158,14 @@ def format_meeting_code(code: str) -> str:
     return f"{code[:3]} {code[3:7]} {code[7:]}"
 
 
-def meeting_to_response(meeting: Meeting, current_user: User) -> MeetingResponse:
+def _bool(value: object) -> bool:
+    return bool(value)
+
+
+def meeting_to_response(
+    meeting: Meeting, current_user: User, is_waiting: bool = False
+) -> MeetingResponse:
+    is_host = meeting.host_id == current_user.id
     return MeetingResponse(
         id=meeting.id,
         meeting_code=meeting.meeting_code,
@@ -66,6 +178,50 @@ def meeting_to_response(meeting: Meeting, current_user: User) -> MeetingResponse
         duration_minutes=meeting.duration_minutes,
         host_id=meeting.host_id,
         host_name=meeting.host.name if meeting.host else "",
-        is_host=meeting.host_id == current_user.id,
+        is_host=is_host,
         created_at=meeting.created_at,
+        has_passcode=bool(meeting.passcode),
+        passcode=meeting.passcode if is_host else "",
+        waiting_room=_bool(meeting.waiting_room_enabled),
+        locked=_bool(meeting.locked),
+        host_video_on=_bool(meeting.host_video_on),
+        participant_video_on=_bool(meeting.participant_video_on),
+        chat_enabled=_bool(meeting.chat_enabled),
+        join_anytime=_bool(meeting.join_anytime),
+        mute_on_entry=_bool(meeting.mute_on_entry),
+        auto_record=_bool(meeting.auto_record),
+        invitees=(
+            [i for i in (meeting.invitees or "").split(",") if i] if is_host else []
+        ),
+        recurrence_rule=meeting.recurrence_rule or "",
+        recurrence_parent_id=meeting.recurrence_parent_id,
+        is_waiting=is_waiting,
     )
+
+
+def invite_to_response(meeting: Meeting) -> InviteMeetingResponse:
+    return InviteMeetingResponse(
+        meeting_code=meeting.meeting_code,
+        formatted_code=format_meeting_code(meeting.meeting_code),
+        title=meeting.title,
+        host_name=meeting.host.name if meeting.host else "",
+        status=meeting.status,
+        type=meeting.type,
+        start_time=meeting.start_time,
+        duration_minutes=meeting.duration_minutes,
+        has_passcode=bool(meeting.passcode),
+        waiting_room=_bool(meeting.waiting_room_enabled),
+    )
+
+
+def generate_passcode() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+def recurrence_delta(rule: str, every: int) -> timedelta:
+    if rule == "daily":
+        return timedelta(days=every)
+    if rule == "monthly":
+        return timedelta(days=30 * every)
+    return timedelta(days=7 * every)  # weekly (default)

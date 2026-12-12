@@ -1,3 +1,5 @@
+import hmac
+import calendar
 import re
 import secrets
 from datetime import timezone
@@ -10,7 +12,11 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.meeting import Meeting
 from app.models.participant import Participant
 from app.models.user import User, utcnow
-from app.schemas.meeting import ScheduleMeetingRequest
+from app.schemas.meeting import (
+    ScheduleMeetingRequest,
+    UpdateMeetingRequest,
+    generate_passcode,
+)
 
 
 def generate_meeting_code() -> str:
@@ -53,6 +59,29 @@ def _create_with_unique_code(db: Session, meeting: Meeting) -> Meeting:
     )
 
 
+def _naive_utc(value):
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _recurrence_time(start, rule: str, every: int, index: int):
+    """Calculate occurrences without drifting at month ends or DST offsets."""
+    if rule == "daily":
+        from datetime import timedelta
+
+        return start + timedelta(days=every * index)
+    if rule == "weekly":
+        from datetime import timedelta
+
+        return start + timedelta(weeks=every * index)
+    month_index = start.year * 12 + (start.month - 1) + every * index
+    year, month_offset = divmod(month_index, 12)
+    month = month_offset + 1
+    day = min(start.day, calendar.monthrange(year, month)[1])
+    return start.replace(year=year, month=month, day=day)
+
+
 def create_instant_meeting(db: Session, host: User, title: str | None) -> Meeting:
     meeting = Meeting(
         host_id=host.id,
@@ -66,17 +95,41 @@ def create_instant_meeting(db: Session, host: User, title: str | None) -> Meetin
     return _create_with_unique_code(db, meeting)
 
 
+def _security_fields(payload: ScheduleMeetingRequest) -> dict:
+    passcode = ""
+    if payload.passcode_enabled:
+        passcode = payload.passcode.strip() or generate_passcode()
+    return {
+        "passcode": passcode,
+        "waiting_room_enabled": bool(payload.waiting_room),
+        "host_video_on": bool(payload.host_video_on),
+        "participant_video_on": bool(payload.participant_video_on),
+        "chat_enabled": bool(payload.chat_enabled),
+        "join_anytime": bool(payload.join_anytime),
+        "mute_on_entry": bool(payload.mute_on_entry),
+        "auto_record": bool(payload.auto_record),
+        "invitees": payload.invitees or "",
+    }
+
+
 def schedule_meeting(db: Session, host: User, payload: ScheduleMeetingRequest) -> Meeting:
-    start_time = payload.start_time
-    if start_time.tzinfo is not None:
-        # Store naive UTC so comparisons with utcnow() are consistent.
-        start_time = start_time.astimezone(timezone.utc).replace(tzinfo=None)
+    """Create a scheduled meeting, plus its recurring occurrences if asked.
+
+    Returns the first occurrence; later occurrences are separate meetings
+    linked by recurrence_parent_id so each can be started/ended on its own.
+    """
+    start_time = _naive_utc(payload.start_time)
     if start_time <= utcnow():
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "Start time must be in the future",
         )
-    meeting = Meeting(
+    security = _security_fields(payload)
+    rule = payload.recurrence or ""
+    rule_text = (
+        f"{rule}x{payload.recurrence_every}/n{payload.recurrence_count}" if rule else ""
+    )
+    first = Meeting(
         host_id=host.id,
         type="scheduled",
         title=payload.title.strip(),
@@ -84,8 +137,35 @@ def schedule_meeting(db: Session, host: User, payload: ScheduleMeetingRequest) -
         start_time=start_time,
         duration_minutes=payload.duration_minutes,
         status="scheduled",
+        recurrence_rule=rule_text,
+        **security,
     )
-    return _create_with_unique_code(db, meeting)
+    created = _create_with_unique_code(db, first)
+    if rule and payload.recurrence_count > 1:
+        parent_id = created.id
+        created.recurrence_parent_id = parent_id
+        for index in range(1, payload.recurrence_count):
+            _create_with_unique_code(
+                db,
+                Meeting(
+                    host_id=host.id,
+                    type="scheduled",
+                    title=payload.title.strip(),
+                    description=payload.description.strip(),
+                    start_time=_recurrence_time(
+                        start_time, rule, payload.recurrence_every, index
+                    ),
+                    duration_minutes=payload.duration_minutes,
+                    status="scheduled",
+                    recurrence_rule=rule_text,
+                    recurrence_parent_id=parent_id,
+                    **security,
+                ),
+            )
+        created.recurrence_parent_id = parent_id
+        db.commit()
+        db.refresh(created)
+    return created
 
 
 def get_meeting_by_code(db: Session, raw_code: str) -> Meeting:
@@ -98,6 +178,65 @@ def get_meeting_by_code(db: Session, raw_code: str) -> Meeting:
             status.HTTP_404_NOT_FOUND,
             "Meeting not found. Check the meeting ID and try again.",
         )
+    return meeting
+
+
+def update_meeting(db: Session, user: User, raw_code: str, payload: UpdateMeetingRequest) -> Meeting:
+    meeting = get_meeting_by_code(db, raw_code)
+    if meeting.host_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the host can edit this meeting")
+    if meeting.status == "ended":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
+    data = payload.model_dump(exclude_unset=True)
+    if "title" in data and data["title"] is not None:
+        meeting.title = data["title"].strip()
+    if "description" in data and data["description"] is not None:
+        meeting.description = data["description"]
+    if "start_time" in data and data["start_time"] is not None:
+        new_start = _naive_utc(data["start_time"])
+        if meeting.status == "scheduled" and new_start <= utcnow():
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "Start time must be in the future"
+            )
+        meeting.start_time = new_start
+    if "duration_minutes" in data and data["duration_minutes"] is not None:
+        meeting.duration_minutes = data["duration_minutes"]
+    # Passcode: explicit toggle, an edited value, or generated when enabling.
+    if data.get("passcode_enabled") is False:
+        meeting.passcode = ""
+    elif data.get("passcode_enabled") is True:
+        meeting.passcode = (data.get("passcode") or "").strip() or meeting.passcode or generate_passcode()
+    elif "passcode" in data and data["passcode"] is not None:
+        meeting.passcode = data["passcode"].strip()
+    for field, attr in (
+        ("waiting_room", "waiting_room_enabled"),
+        ("host_video_on", "host_video_on"),
+        ("participant_video_on", "participant_video_on"),
+        ("chat_enabled", "chat_enabled"),
+        ("join_anytime", "join_anytime"),
+        ("mute_on_entry", "mute_on_entry"),
+        ("auto_record", "auto_record"),
+    ):
+        if field in data and data[field] is not None:
+            setattr(meeting, attr, bool(data[field]))
+    if "invitees" in data and data["invitees"] is not None:
+        meeting.invitees = data["invitees"]
+    db.commit()
+    db.refresh(meeting)
+    return meeting
+
+
+def delete_meeting(db: Session, user: User, raw_code: str) -> Meeting:
+    meeting = get_meeting_by_code(db, raw_code)
+    if meeting.host_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the host can delete this meeting")
+    if meeting.status == "live":
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "End the meeting before deleting it",
+        )
+    db.delete(meeting)
+    db.commit()
     return meeting
 
 
@@ -140,13 +279,48 @@ def list_recent(db: Session, user: User) -> list[Meeting]:
     )
 
 
-def join_meeting(db: Session, user: User, raw_code: str, display_name: str) -> Meeting:
+def _check_passcode(meeting: Meeting, supplied: str, *, is_host: bool) -> None:
+    if is_host or not meeting.passcode:
+        return
+    if not supplied or not hmac.compare_digest(supplied.strip(), meeting.passcode):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "This meeting requires a passcode",
+        )
+
+
+def _is_waiting(db: Session, meeting_id: int, user_id: int) -> bool:
+    row = db.scalar(
+        select(Participant).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == user_id,
+            Participant.left_at.is_(None),
+            Participant.admission == "waiting",
+        )
+    )
+    return row is not None
+
+
+def join_meeting(
+    db: Session,
+    user: User,
+    raw_code: str,
+    display_name: str,
+    passcode: str = "",
+) -> tuple[Meeting, bool]:
+    """Join (or rejoin). Returns (meeting, is_waiting).
+
+    Waiting-room meetings put non-hosts in as `waiting`: they have a
+    participant row but may not open the live socket until the host admits
+    them (enforced again on the WebSocket handshake).
+    """
     meeting = get_meeting_by_code(db, raw_code)
     if meeting.status == "ended":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
 
-    # Rejoining (for example after a refresh) should not pile up duplicate
-    # active participant rows for the same account.
+    is_host = meeting.host_id == user.id
+    _check_passcode(meeting, passcode, is_host=is_host)
+
     active = db.scalar(
         select(Participant).where(
             Participant.meeting_id == meeting.id,
@@ -154,20 +328,32 @@ def join_meeting(db: Session, user: User, raw_code: str, display_name: str) -> M
             Participant.left_at.is_(None),
         )
     )
+    if meeting.locked and not is_host and active is None:
+        raise HTTPException(status.HTTP_423_LOCKED, "This meeting is locked")
+    now = utcnow()
+    if meeting.type == "scheduled" and not is_host:
+        if now < meeting.start_time:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This meeting has not started yet")
+        if meeting.status == "scheduled" and not meeting.join_anytime:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Please wait for the host to start this meeting")
     if active is None:
+        admission = "admitted"
+        if meeting.waiting_room_enabled and not is_host:
+            admission = "waiting"
         db.add(
             Participant(
                 meeting_id=meeting.id,
                 user_id=user.id,
                 display_name=display_name.strip(),
-                role="host" if meeting.host_id == user.id else "participant",
+                role="host" if is_host else "participant",
+                admission=admission,
             )
         )
-    if meeting.status == "scheduled" and meeting.host_id == user.id:
+    if meeting.status == "scheduled" and (is_host or meeting.join_anytime):
         meeting.status = "live"
     db.commit()
     db.refresh(meeting)
-    return meeting
+    return meeting, _is_waiting(db, meeting.id, user.id)
 
 
 def leave_meeting(db: Session, user: User, raw_code: str) -> Meeting:
@@ -205,11 +391,47 @@ def end_meeting(db: Session, user: User, raw_code: str) -> Meeting:
 
 
 def list_active_participants(db: Session, raw_code: str) -> list[Participant]:
+    """Admitted participants only — waiting-room rows stay out of the list
+    until the host admits them (the host sees them via the WS event)."""
     meeting = get_meeting_by_code(db, raw_code)
     return list(
         db.scalars(
             select(Participant)
-            .where(Participant.meeting_id == meeting.id, Participant.left_at.is_(None))
+            .where(
+                Participant.meeting_id == meeting.id,
+                Participant.left_at.is_(None),
+                Participant.admission == "admitted",
+            )
             .order_by(Participant.joined_at.asc())
         )
     )
+
+
+def list_waiting_participants(db: Session, raw_code: str) -> list[Participant]:
+    meeting = get_meeting_by_code(db, raw_code)
+    return list(
+        db.scalars(
+            select(Participant)
+            .where(
+                Participant.meeting_id == meeting.id,
+                Participant.left_at.is_(None),
+                Participant.admission == "waiting",
+            )
+            .order_by(Participant.joined_at.asc())
+        )
+    )
+
+
+def mark_disconnected(db: Session, meeting_id: int, user_id: int) -> None:
+    """WS disconnect cleanup: close the active row unless the user still
+    has another live connection (caller checks the registry first)."""
+    active = db.scalar(
+        select(Participant).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == user_id,
+            Participant.left_at.is_(None),
+        )
+    )
+    if active is not None:
+        active.left_at = utcnow()
+        db.commit()
