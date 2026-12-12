@@ -54,6 +54,22 @@ def clear_auth_cookie(response: Response) -> None:
     )
 
 
+def user_id_from_token(access_token: str | None) -> int | None:
+    """Decode a session token to a user id, or None if it is not valid.
+
+    Shared by REST (which turns None into a 401) and the WebSocket
+    handshake (which turns it into a close code), so both transports accept
+    exactly the same cookie and no second credential exists to leak.
+    """
+    if not access_token:
+        return None
+    try:
+        payload = jwt.decode(access_token, get_settings().jwt_secret, algorithms=["HS256"])
+        return int(payload["sub"])
+    except (jwt.PyJWTError, KeyError, ValueError):
+        return None
+
+
 def get_current_user(
     access_token: str | None = Cookie(default=None),
     db: Session = Depends(get_db),
@@ -61,10 +77,8 @@ def get_current_user(
     """Resolve the logged-in user from the JWT cookie, or return 401."""
     if not access_token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
-    try:
-        payload = jwt.decode(access_token, get_settings().jwt_secret, algorithms=["HS256"])
-        user_id = int(payload["sub"])
-    except (jwt.PyJWTError, KeyError, ValueError):
+    user_id = user_id_from_token(access_token)
+    if user_id is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session")
     user = db.get(User, user_id)
     if user is None:
