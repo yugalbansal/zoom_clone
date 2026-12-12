@@ -1,0 +1,115 @@
+from datetime import datetime, timedelta, timezone
+
+
+def test_create_instant_meeting(demo_client):
+    response = demo_client.post("/api/meetings/instant", json={})
+    assert response.status_code == 201
+    body = response.json()
+    assert len(body["meeting_code"]) == 11
+    assert body["meeting_code"].isdigit()
+    # Zoom-style grouping: 123 4567 8901
+    assert body["formatted_code"] == (
+        f"{body['meeting_code'][:3]} {body['meeting_code'][3:7]} {body['meeting_code'][7:]}"
+    )
+    assert body["type"] == "instant"
+    assert body["status"] == "live"
+    assert body["is_host"] is True
+
+
+def test_instant_meeting_codes_are_unique(demo_client):
+    codes = {
+        demo_client.post("/api/meetings/instant", json={}).json()["meeting_code"]
+        for _ in range(10)
+    }
+    assert len(codes) == 10
+
+
+def test_schedule_meeting_appears_in_upcoming(demo_client):
+    start = datetime.now(timezone.utc) + timedelta(days=2)
+    response = demo_client.post(
+        "/api/meetings/schedule",
+        json={
+            "title": "Planning session",
+            "description": "Roadmap for the quarter",
+            "start_time": start.isoformat(),
+            "duration_minutes": 45,
+        },
+    )
+    assert response.status_code == 201
+    code = response.json()["meeting_code"]
+
+    upcoming = demo_client.get("/api/meetings/upcoming").json()
+    assert code in [meeting["meeting_code"] for meeting in upcoming]
+    # Seeded upcoming meetings are present too.
+    assert len(upcoming) >= 3
+
+
+def test_schedule_rejects_past_start_time(demo_client):
+    start = datetime.now(timezone.utc) - timedelta(hours=1)
+    response = demo_client.post(
+        "/api/meetings/schedule",
+        json={"title": "Too late", "start_time": start.isoformat(), "duration_minutes": 30},
+    )
+    assert response.status_code == 400
+    assert "future" in response.json()["detail"]
+
+
+def test_join_unknown_meeting_returns_clear_404(demo_client):
+    response = demo_client.post(
+        "/api/meetings/00000000000/join", json={"display_name": "Guest"}
+    )
+    assert response.status_code == 404
+    assert "not found" in response.json()["detail"].lower()
+
+
+def test_join_rejects_malformed_code(demo_client):
+    response = demo_client.post("/api/meetings/123/join", json={"display_name": "Guest"})
+    assert response.status_code == 400
+
+
+def test_join_records_participant_and_leave_ends_for_host(demo_client):
+    code = demo_client.post("/api/meetings/instant", json={}).json()["meeting_code"]
+
+    response = demo_client.post(
+        f"/api/meetings/{code}/join", json={"display_name": "Demo User"}
+    )
+    assert response.status_code == 200
+
+    participants = demo_client.get(f"/api/meetings/{code}/participants").json()
+    assert len(participants) == 1
+    assert participants[0]["role"] == "host"
+
+    # Joining again after a refresh must not duplicate the participant.
+    demo_client.post(f"/api/meetings/{code}/join", json={"display_name": "Demo User"})
+    assert len(demo_client.get(f"/api/meetings/{code}/participants").json()) == 1
+
+    response = demo_client.post(f"/api/meetings/{code}/leave")
+    assert response.json()["status"] == "ended"
+    assert demo_client.get(f"/api/meetings/{code}/participants").json() == []
+
+
+def test_recent_includes_ended_and_joined_meetings(demo_client):
+    recent = demo_client.get("/api/meetings/recent").json()
+    titles = [meeting["title"] for meeting in recent]
+    assert "Sprint planning" in titles  # hosted and ended
+    assert "Frontend guild" in titles  # joined, hosted by someone else
+
+
+def test_meetings_require_authentication(client):
+    assert client.get("/api/meetings/upcoming").status_code == 401
+    assert client.post("/api/meetings/instant", json={}).status_code == 401
+
+
+def test_upcoming_is_scoped_to_current_user(demo_client):
+    start = datetime.now(timezone.utc) + timedelta(days=1)
+    demo_client.post(
+        "/api/meetings/schedule",
+        json={"title": "Demo only", "start_time": start.isoformat(), "duration_minutes": 30},
+    )
+    demo_client.post("/api/auth/logout")
+    demo_client.post(
+        "/api/auth/signup",
+        json={"name": "Other", "email": "other@example.com", "password": "Password@1"},
+    )
+    titles = [m["title"] for m in demo_client.get("/api/meetings/upcoming").json()]
+    assert "Demo only" not in titles
