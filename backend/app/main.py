@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
 from app.db.database import Base, SessionLocal, engine
 from app.db.seed import seed_if_empty
-from app.routers import auth
+from app.routers import auth, meetings
 
 # Importing models registers every table on Base.metadata before create_all.
 from app import models  # noqa: F401
@@ -32,6 +32,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(meetings.router)
 
 
 @app.get("/api/health")
