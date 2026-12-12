@@ -13,8 +13,8 @@ interface MeetingCardProps {
 
 export default function MeetingCard({ meeting, showStart }: MeetingCardProps) {
   return (
-    <article className="flex flex-col gap-3 rounded-xl border border-zoom-border bg-white p-4 sm:flex-row sm:items-center">
-      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-zoom-blue">
+    <article className="flex flex-col gap-3 px-5 py-4 transition hover:bg-[#f7f7fa] sm:flex-row sm:items-center">
+      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-blue-50 text-zoom-blue">
         <Video className="h-5 w-5" />
       </div>
       <div className="min-w-0 flex-1">
@@ -37,7 +37,7 @@ export default function MeetingCard({ meeting, showStart }: MeetingCardProps) {
         {showStart && (
           <Link
             href={`/meeting/${meeting.meeting_code}`}
-            className="rounded-lg bg-zoom-blue px-4 py-1.5 text-sm font-semibold text-white hover:bg-blue-700"
+            className="rounded-full bg-zoom-blue px-5 py-1.5 text-sm font-semibold text-white hover:bg-[#0a4fe0]"
           >
             {meeting.is_host ? "Start" : "Join"}
           </Link>

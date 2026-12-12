@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CalendarPlus, MonitorUp, Plus, Video } from "lucide-react";
 import Navbar from "@/components/Navbar";
+import Sidebar from "@/components/Sidebar";
 import MeetingCard from "@/components/MeetingCard";
 import JoinMeetingModal from "@/components/JoinMeetingModal";
 import ScheduleMeetingModal from "@/components/ScheduleMeetingModal";
@@ -74,10 +75,25 @@ export default function DashboardPage() {
     },
   ];
 
+  function placeholder(label: string) {
+    setError(`${label} is a placeholder in this clone — meetings are fully working.`);
+  }
+
   return (
-    <div className="min-h-screen bg-zoom-light">
-      <Navbar />
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+    <div className="min-h-screen bg-[#f7f7fa]">
+      <Navbar
+        onSchedule={() => setModal("schedule")}
+        onJoin={() => setModal("join")}
+        onHost={startInstantMeeting}
+      />
+      <div className="flex items-start">
+        <Sidebar
+          onPlaceholder={placeholder}
+          onMeetings={() =>
+            document.getElementById("upcoming")?.scrollIntoView({ behavior: "smooth" })
+          }
+        />
+        <main className="mx-auto w-full max-w-5xl px-4 py-7 sm:px-8">
         {loading ? (
           <p className="py-16 text-center text-zoom-grey">Loading…</p>
         ) : !user ? (
@@ -86,7 +102,7 @@ export default function DashboardPage() {
           </p>
         ) : (
           <>
-            <section className="rounded-2xl bg-white px-6 py-8 shadow-sm">
+            <section className="rounded-[20px] bg-white px-6 py-8 shadow-sm ring-1 ring-[#e6e6eb] sm:px-10">
               <p className="text-sm text-zoom-grey">
                 {new Date().toLocaleDateString(undefined, {
                   weekday: "long",
@@ -94,8 +110,8 @@ export default function DashboardPage() {
                   month: "long",
                 })}
               </p>
-              <h1 className="mt-1 text-2xl font-semibold">Hello, {user.name}</h1>
-              <div className="mt-8 grid grid-cols-2 gap-6 sm:grid-cols-4">
+              <h1 className="mt-1 text-[28px] font-semibold tracking-tight">Hello, {user.name}</h1>
+              <div className="mx-auto mt-9 grid max-w-2xl grid-cols-2 gap-6 sm:grid-cols-4">
                 {actions.map((action) => (
                   <button
                     key={action.label}
@@ -104,7 +120,7 @@ export default function DashboardPage() {
                     className="group flex flex-col items-center gap-2.5"
                   >
                     <span
-                      className={`flex h-16 w-16 items-center justify-center rounded-2xl text-white transition group-hover:opacity-90 ${action.colour}`}
+                      className={`flex h-[72px] w-[72px] items-center justify-center rounded-[18px] text-white shadow-sm transition group-hover:opacity-90 ${action.colour}`}
                     >
                       <action.icon className="h-8 w-8" />
                     </span>
@@ -117,14 +133,14 @@ export default function DashboardPage() {
               )}
             </section>
 
-            <section className="mt-8">
-              <h2 className="mb-3 text-lg font-semibold">Upcoming meetings</h2>
+            <section id="upcoming" className="mt-8">
+              <h2 className="mb-3 text-lg font-semibold">Upcoming</h2>
               {upcoming.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-zoom-border bg-white px-6 py-10 text-center text-sm text-zoom-grey">
                   No upcoming meetings. Schedule one to see it here.
                 </div>
               ) : (
-                <div className="flex flex-col gap-3">
+                <div className="divide-y divide-[#e6e6eb] overflow-hidden rounded-[16px] bg-white shadow-sm ring-1 ring-[#e6e6eb]">
                   {upcoming.map((meeting) => (
                     <MeetingCard key={meeting.id} meeting={meeting} showStart />
                   ))}
@@ -133,13 +149,13 @@ export default function DashboardPage() {
             </section>
 
             <section className="mt-8 pb-8">
-              <h2 className="mb-3 text-lg font-semibold">Recent meetings</h2>
+              <h2 className="mb-3 text-lg font-semibold">Recent</h2>
               {recent.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-zoom-border bg-white px-6 py-10 text-center text-sm text-zoom-grey">
                   Meetings you host or join will appear here.
                 </div>
               ) : (
-                <div className="flex flex-col gap-3">
+                <div className="divide-y divide-[#e6e6eb] overflow-hidden rounded-[16px] bg-white shadow-sm ring-1 ring-[#e6e6eb]">
                   {recent.map((meeting) => (
                     <MeetingCard key={meeting.id} meeting={meeting} showStart={false} />
                   ))}
@@ -148,7 +164,8 @@ export default function DashboardPage() {
             </section>
           </>
         )}
-      </main>
+        </main>
+      </div>
 
       {modal === "join" && <JoinMeetingModal onClose={() => setModal(null)} />}
       {modal === "schedule" && (
