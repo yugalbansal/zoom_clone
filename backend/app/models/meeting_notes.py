@@ -36,6 +36,9 @@ class MeetingFeedback(Base):
     __tablename__ = "meeting_feedback"
     __table_args__ = (
         CheckConstraint("rating IN ('good', 'bad')", name="ck_meeting_feedback_rating"),
+        # One feedback per person per meeting; repeats update nothing
+        # and are rejected instead of spamming the table.
+        UniqueConstraint("meeting_id", "user_id", name="uq_meeting_feedback_meeting_user"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

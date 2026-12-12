@@ -7,7 +7,7 @@ is shared between accounts.
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -100,6 +100,9 @@ class PollResponse(Base):
     """One invitee's chosen slot on an availability poll."""
 
     __tablename__ = "poll_responses"
+    __table_args__ = (
+        UniqueConstraint("poll_id", "responder_name", name="uq_poll_responses_poll_responder"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     poll_id: Mapped[int] = mapped_column(

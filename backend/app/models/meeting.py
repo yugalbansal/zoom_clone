@@ -40,6 +40,11 @@ class Meeting(Base):
     join_anytime: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
     mute_on_entry: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
     auto_record: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    # Room feature defaults chosen at schedule time; applied to the live
+    # room's permissions when the room is first created.
+    notes_enabled: Mapped[bool] = mapped_column(Integer, default=1, nullable=False, server_default="1")
+    ai_summary_enabled: Mapped[bool] = mapped_column(Integer, default=1, nullable=False, server_default="1")
+    ai_questions_enabled: Mapped[bool] = mapped_column(Integer, default=1, nullable=False, server_default="1")
     locked: Mapped[bool] = mapped_column(Integer, default=0, nullable=False, server_default="0")
     # Recurring series: occurrences share a parent id (the first occurrence).
     recurrence_parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
