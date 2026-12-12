@@ -25,3 +25,7 @@ build/
 .coverage
 .DS_Store
 *.tsbuildinfo
+
+# Playwright
+frontend/test-results/
+frontend/playwright-report/

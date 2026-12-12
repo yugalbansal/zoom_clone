@@ -379,10 +379,36 @@ an account. The login page also offers an explicit demo account action.
 
 ### Tests
 
+Backend (96 tests: auth, meetings, signaling, scheduler, workspace and
+security regressions — every security fix has a test that replays the
+exploit it closes):
+
 ```bash
 cd backend
 .venv/bin/python -m pytest -q     # or: pytest -q with the venv active
 ```
+
+Frontend typecheck, lint and production build:
+
+```bash
+cd frontend
+npx tsc --noEmit
+npm run lint
+npm run build
+```
+
+Browser end-to-end specs (Playwright, fake camera/microphone). Start
+the backend and frontend first, then:
+
+```bash
+cd frontend
+npx playwright install chromium   # once
+npm run test:e2e
+```
+
+The specs cover the landing page, demo sign-in, dashboard actions,
+scheduling, joining by ID and by invite link, and a two-browser
+meeting with chat. Set `E2E_BASE_URL` to test a deployed frontend.
 
 ## Environment variables
 
@@ -391,8 +417,9 @@ Backend (`backend/.env`):
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | `sqlite:///./zoom_clone.db` | SQLAlchemy database URL |
-| `JWT_SECRET` | dev placeholder | Signing secret; set a long random value in production |
-| `APP_ENV` | `development` | Set to `production` to reject placeholder JWT secrets at startup |
+| `JWT_SECRET` | dev placeholder | Signing secret; must be a random value of at least 32 characters — the server refuses to start with a known or short secret in every environment |
+| `APP_ENV` | `development` | Set to `production` in deployment (disables API docs and demo seeding) |
+| `TRUSTED_PROXY_COUNT` | `0` | Number of proxies that append to `X-Forwarded-For` (Railway: `1`). Rate limiting only trusts the forwarded address when this is set; `0` ignores the header entirely |
 | `FRONTEND_ORIGINS` | `http://localhost:3000` | Comma-separated CORS origins allowed to send cookies |
 | `COOKIE_SAMESITE` | `lax` | `lax` locally, `none` for cross-site production |
 | `COOKIE_SECURE` | `false` | `true` in production (HTTPS only cookie) |
@@ -410,11 +437,15 @@ Frontend (`frontend/.env.local`):
 
 ## Demo login and seed data
 
-- Default user: `demo@zoomclone.app` / `Demo@1234`. It is signed in
-  automatically for new visitors, and is also on the login page.
-- Also seeded: Priya Sharma (`priya@example.com`) and Arjun Mehta
-  (`arjun@example.com`), two upcoming meetings, and recent meetings
-  including one the demo user joined but did not host.
+- New visitors are signed in automatically, but each visitor gets their
+  own throwaway demo account (`demo+<random>@zoomclone.app`) with its
+  own meetings, notes and contacts. Visitors cannot see or change each
+  other's data, and signing out everywhere only affects their own
+  demo account.
+- In development, an empty database is also seeded with Priya Sharma
+  (`priya@example.com` / `Priya@1234`) and Arjun Mehta
+  (`arjun@example.com` / `Arjun@1234`) so multi-user flows can be
+  tried locally. Production never seeds accounts with known passwords.
 - Seed data is inserted only when the `users` table is empty, so restarts
   never duplicate it. Delete `backend/zoom_clone.db` to reset locally.
 
@@ -432,7 +463,10 @@ have its URL for the frontend config.
    `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
 4. Add environment variables:
    - `APP_ENV=production` — enables production startup checks
-   - `JWT_SECRET` — a long random string
+   - `JWT_SECRET` — a long random string (at least 32 characters)
+   - `TRUSTED_PROXY_COUNT=1` — Railway's edge appends to
+     `X-Forwarded-For`; this makes rate limiting use the real client
+     address without trusting client-supplied headers
    - `FRONTEND_ORIGINS` — your Vercel URL, e.g. `https://your-app.vercel.app`
      (add a second origin after a comma if you also use a custom domain)
    - `COOKIE_SAMESITE=none`
