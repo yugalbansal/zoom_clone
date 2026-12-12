@@ -326,6 +326,16 @@ def is_active_participant(db: Session, meeting: Meeting, user: User) -> bool:
     ) is not None
 
 
+def has_participated(db: Session, meeting: Meeting, user: User) -> bool:
+    """Has a participant row for this meeting (current or past)."""
+    return db.scalar(
+        select(Participant.id).where(
+            Participant.meeting_id == meeting.id,
+            Participant.user_id == user.id,
+        )
+    ) is not None
+
+
 def _is_waiting(db: Session, meeting_id: int, user_id: int) -> bool:
     row = db.scalar(
         select(Participant).where(

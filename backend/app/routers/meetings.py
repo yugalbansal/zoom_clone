@@ -92,6 +92,13 @@ def get_meeting(
     current_user: User = Depends(get_current_user),
 ):
     meeting = meeting_service.get_meeting_by_code(db, code)
+    # Full details (title, schedule, host) are for the host and people
+    # who have joined; the public invite endpoint serves the join page.
+    # Without this, guessing an 11-digit code enumerated meeting data.
+    if meeting.host_id != current_user.id and not meeting_service.has_participated(
+        db, meeting, current_user
+    ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Join the meeting to see its details")
     is_waiting = meeting_service._is_waiting(db, meeting.id, current_user.id)
     return meeting_to_response(
         meeting,
@@ -226,6 +233,13 @@ def participants(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # Who is in a meeting is visible to the people in it, not to anyone
+    # who can guess the meeting code.
+    meeting = meeting_service.get_meeting_by_code(db, code)
+    if meeting.host_id != current_user.id and not meeting_service.is_active_participant(
+        db, meeting, current_user
+    ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Join the meeting to see its participants")
     return meeting_service.list_active_participants(db, code)
 
 
