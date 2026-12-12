@@ -4,12 +4,64 @@ import type {
   ContactItem,
   InviteMeeting,
   Meeting,
+  MeetingNote,
   Participant,
   User,
   WorkspaceConversation,
 } from "./types";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+
+/*
+ * Session token. The API also sets an httpOnly cookie, but when the
+ * frontend (Vercel) and API (Railway) are on different sites, Safari and
+ * incognito windows block that third-party cookie. Keeping the same JWT
+ * here and sending it as a Bearer header makes sign-in work everywhere.
+ */
+const TOKEN_KEY = "zc:token";
+
+/** Per-tab guest token first (invite joins), then the account token. */
+export function getToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(TOKEN_KEY) ?? window.localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setToken(token: string | null | undefined): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(TOKEN_KEY);
+    if (token) window.localStorage.setItem(TOKEN_KEY, token);
+    else window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Storage can be disabled; the cookie still works where allowed.
+  }
+}
+
+/**
+ * A guest session from an invite link lives only in this tab, so joining
+ * as a guest never replaces the account signed in on other tabs.
+ */
+function setGuestToken(token: string): void {
+  try {
+    window.sessionStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    // Fall back to the cookie the API also set.
+  }
+}
+
+function keepToken<T extends { access_token?: string | null }>(result: T): T {
+  if (result.access_token) setToken(result.access_token);
+  return result;
+}
+
+function keepGuestToken<T extends { access_token?: string | null }>(result: T): T {
+  if (result.access_token) setGuestToken(result.access_token);
+  return result;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -21,13 +73,18 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
+  const token = getToken();
   try {
     response = await fetch(`${API_URL}${path}`, {
       ...options,
-      // The auth session is an httpOnly cookie, so every request must
-      // send credentials, including cross-origin in production.
+      // Send the cookie where the browser allows it, and the Bearer token
+      // for browsers that block cross-site cookies.
       credentials: "include",
-      headers: { "Content-Type": "application/json", ...options.headers },
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...options.headers,
+      },
     });
   } catch {
     throw new ApiError(0, "Could not reach the server. Is the backend running?");
@@ -63,19 +120,21 @@ export interface SchedulePayload {
 
 export const api = {
   me: () => request<User>("/api/auth/me"),
-  demoLogin: () => request<User>("/api/auth/demo", { method: "POST" }),
+  demoLogin: () => request<User>("/api/auth/demo", { method: "POST" }).then(keepToken),
   login: (email: string, password: string) =>
     request<User>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
-    }),
+    }).then(keepToken),
   signup: (name: string, email: string, password: string) =>
     request<User>("/api/auth/signup", {
       method: "POST",
       body: JSON.stringify({ name, email, password }),
-    }),
-  logout: () => request<{ detail: string }>("/api/auth/logout", { method: "POST" }),
-  logoutAll: () => request<User>("/api/auth/logout-all", { method: "POST" }),
+    }).then(keepToken),
+  logout: () =>
+    request<{ detail: string }>("/api/auth/logout", { method: "POST" }).finally(() => setToken(null)),
+  logoutAll: () =>
+    request<User>("/api/auth/logout-all", { method: "POST" }).finally(() => setToken(null)),
   updateProfile: (payload: { name?: string; phone?: string; timezone?: string; language?: string }) =>
     request<User>("/api/auth/me", { method: "PATCH", body: JSON.stringify(payload) }),
 
@@ -106,13 +165,25 @@ export const api = {
     request<Meeting>(`/api/meetings/${code}/invite-join`, {
       method: "POST",
       body: JSON.stringify({ display_name: displayName, passcode: passcode ?? "" }),
-    }),
+    }).then(keepGuestToken),
   leaveMeeting: (code: string) =>
     request<Meeting>(`/api/meetings/${code}/leave`, { method: "POST" }),
   endMeeting: (code: string) =>
     request<Meeting>(`/api/meetings/${code}/end`, { method: "POST" }),
   participants: (code: string) =>
     request<Participant[]>(`/api/meetings/${code}/participants`),
+  getNotes: (code: string) => request<MeetingNote>(`/api/meetings/${code}/notes`),
+  saveNotes: (code: string, content: string, transcript: string) =>
+    request<MeetingNote>(`/api/meetings/${code}/notes`, {
+      method: "PUT",
+      body: JSON.stringify({ content, transcript }),
+    }),
+  listNotes: () => request<MeetingNote[]>("/api/meetings/notes"),
+  sendFeedback: (code: string, rating: "good" | "bad", comment = "") =>
+    request<{ detail: string }>(`/api/meetings/${code}/feedback`, {
+      method: "POST",
+      body: JSON.stringify({ rating, comment }),
+    }),
 
   // Workspace (contacts + persistent chat)
   listContacts: () => request<ContactItem[]>("/api/workspace/contacts"),
@@ -166,10 +237,13 @@ export const api = {
 /**
  * WebSocket URL for meeting signaling, derived from the API URL in one
  * place so production (https/wss) and local (http/ws) both work.
- * The session cookie rides along on the handshake; no token in the URL.
+ * Browsers cannot set headers on a WebSocket, so the session token rides
+ * as a query parameter (over wss in production); the cookie is a fallback.
  */
 export function meetingSocketUrl(code: string, displayName: string): string {
-  const base = API_URL.replace(/^http/, "ws").replace(/\/$/, "");
+  const base = API_URL.replace(/^http/, "ws");
   const params = new URLSearchParams({ display_name: displayName });
+  const token = getToken();
+  if (token) params.set("token", token);
   return `${base}/api/ws/meetings/${code}?${params.toString()}`;
 }

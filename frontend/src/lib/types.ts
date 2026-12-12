@@ -8,6 +8,8 @@ export interface User {
   language: string;
   personal_meeting_code: string;
   personal_meeting_formatted: string;
+  /** Present only on sign-in responses. */
+  access_token?: string | null;
 }
 
 export interface Meeting {
@@ -38,6 +40,8 @@ export interface Meeting {
   recurrence_rule: string;
   recurrence_parent_id: number | null;
   is_waiting: boolean;
+  /** Present only when an invite join created a guest session. */
+  access_token?: string | null;
 }
 
 export interface InviteMeeting {
@@ -71,6 +75,9 @@ export interface RoomPeer {
   videoOff: boolean;
   handRaised: boolean;
   admission: "admitted" | "waiting";
+  /** 0 = main session, 1..N = breakout room. */
+  group: number;
+  sharing: boolean;
 }
 
 export interface ChatMessage {
@@ -118,4 +125,42 @@ export interface AvailabilityPollItem {
   timezone: string;
   slots: string[];
   responses: { responder_name: string; chosen_slot: string }[];
+}
+
+export interface MeetingNote {
+  meeting_code: string;
+  title: string;
+  content: string;
+  transcript: string;
+  updated_at: string | null;
+}
+
+export interface MeetingPermissions {
+  unmute_self: boolean;
+  start_video: boolean;
+  rename_self: boolean;
+  share_screen: boolean;
+  share_multiple: boolean;
+  whiteboard: boolean;
+  captions: boolean;
+  notes: boolean;
+  ai_summary: boolean;
+  ai_questions: boolean;
+}
+
+export interface CaptionLine {
+  id: string;
+  peerId: string;
+  speaker: string;
+  text: string;
+  final: boolean;
+  at: number;
+}
+
+export interface WhiteboardStroke {
+  color: string;
+  width: number;
+  /** Points normalised to 0..1 so every screen size draws the same board. */
+  points: [number, number][];
+  erase?: boolean;
 }

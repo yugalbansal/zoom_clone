@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { api, ApiError } from "./api";
+import { api, ApiError, setToken } from "./api";
 import type { User } from "./types";
 
 interface AuthState {
@@ -16,6 +16,31 @@ interface AuthState {
 }
 
 const AuthContext = createContext<AuthState | null>(null);
+
+/*
+ * The assignment says to assume a default user is logged in. A visitor with
+ * no session is signed in as the seeded default user automatically, unless
+ * they explicitly signed out in this browser; then the login page is shown
+ * until they sign in again (or pick the demo account).
+ */
+const SIGNED_OUT_KEY = "zc:signed-out";
+
+function explicitlySignedOut(): boolean {
+  try {
+    return window.localStorage.getItem(SIGNED_OUT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function rememberSignedOut(value: boolean): void {
+  try {
+    if (value) window.localStorage.setItem(SIGNED_OUT_KEY, "1");
+    else window.localStorage.removeItem(SIGNED_OUT_KEY);
+  } catch {
+    // Without storage the default user simply signs in again next visit.
+  }
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -32,10 +57,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         setUser(await api.me());
       } catch (err) {
-        // Strict production auth: never silently sign anyone in. A 401 just
-        // means "signed out"; pages decide whether to redirect to /login.
-        setUser(null);
-        if (!(err instanceof ApiError) || err.status !== 401) {
+        if (err instanceof ApiError && err.status === 401) {
+          // A stale or revoked token must not shadow a fresh sign-in.
+          setToken(null);
+          if (!explicitlySignedOut()) {
+            try {
+              setUser(await api.demoLogin());
+              return;
+            } catch {
+              // Fall through to the signed-out state below.
+            }
+          }
+          setUser(null);
+        } else {
+          setUser(null);
           setSessionError("Could not connect to the meeting server.");
         }
       } finally {
@@ -50,22 +85,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     setUser(await api.login(email, password));
+    rememberSignedOut(false);
     setSessionError("");
   }, []);
 
   const signup = useCallback(async (name: string, email: string, password: string) => {
     setUser(await api.signup(name, email, password));
+    rememberSignedOut(false);
     setSessionError("");
   }, []);
 
   const demoLogin = useCallback(async () => {
     setUser(await api.demoLogin());
+    rememberSignedOut(false);
     setSessionError("");
   }, []);
 
   const logout = useCallback(async () => {
-    await api.logout();
-    setUser(null);
+    rememberSignedOut(true);
+    try {
+      await api.logout();
+    } finally {
+      setUser(null);
+    }
     setSessionError("");
   }, []);
 
