@@ -104,7 +104,7 @@ def test_guest_join_keeps_future_meeting_upcoming(demo_client):
     assert code in [item["meeting_code"] for item in demo_client.get("/api/meetings/upcoming").json()]
 
 
-def test_join_records_participant_and_leave_ends_for_host(demo_client):
+def test_host_leave_is_separate_from_ending_for_everyone(demo_client):
     code = demo_client.post("/api/meetings/instant", json={}).json()["meeting_code"]
 
     response = demo_client.post(
@@ -121,7 +121,14 @@ def test_join_records_participant_and_leave_ends_for_host(demo_client):
     assert len(demo_client.get(f"/api/meetings/{code}/participants").json()) == 1
 
     response = demo_client.post(f"/api/meetings/{code}/leave")
-    assert response.json()["status"] == "ended"
+    assert response.json()["status"] == "live"
+    assert demo_client.get(f"/api/meetings/{code}/participants").json() == []
+
+    # Hosts can also return to end everyone explicitly from the meeting UI.
+    demo_client.post(f"/api/meetings/{code}/join", json={"display_name": "Demo User"})
+    ended = demo_client.post(f"/api/meetings/{code}/end")
+    assert ended.status_code == 200
+    assert ended.json()["status"] == "ended"
     assert demo_client.get(f"/api/meetings/{code}/participants").json() == []
 
 

@@ -15,6 +15,7 @@ from app.schemas.meeting import (
     meeting_to_response,
 )
 from app.services import meetings as meeting_service
+from app.services import signaling
 from app.services.auth import DEMO_EMAIL
 
 router = APIRouter(prefix="/api/meetings", tags=["meetings"])
@@ -109,6 +110,22 @@ def leave(
     current_user: User = Depends(get_current_user),
 ):
     meeting = meeting_service.leave_meeting(db, current_user, code)
+    return meeting_to_response(meeting, current_user)
+
+
+@router.post("/{code}/end", response_model=MeetingResponse)
+async def end(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    meeting = meeting_service.end_meeting(db, current_user, code)
+    for peer in signaling.registry.peers(meeting.meeting_code):
+        await signaling.send(peer, {"type": "meeting-ended"})
+        try:
+            await peer.websocket.close(code=4409)
+        except Exception:
+            pass
     return meeting_to_response(meeting, current_user)
 
 

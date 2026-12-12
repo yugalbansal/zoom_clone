@@ -183,9 +183,22 @@ def leave_meeting(db: Session, user: User, raw_code: str) -> Meeting:
     )
     if active is not None:
         active.left_at = utcnow()
-    # When the host leaves, the meeting is over for everyone in phase 1.
-    if meeting.host_id == user.id and meeting.status == "live":
-        meeting.status = "ended"
+    db.commit()
+    db.refresh(meeting)
+    return meeting
+
+
+def end_meeting(db: Session, user: User, raw_code: str) -> Meeting:
+    meeting = get_meeting_by_code(db, raw_code)
+    if meeting.host_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the host can end this meeting")
+    meeting.status = "ended"
+    for participant in db.scalars(
+        select(Participant).where(
+            Participant.meeting_id == meeting.id, Participant.left_at.is_(None)
+        )
+    ):
+        participant.left_at = utcnow()
     db.commit()
     db.refresh(meeting)
     return meeting
