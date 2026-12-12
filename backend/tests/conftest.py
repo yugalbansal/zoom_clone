@@ -18,6 +18,17 @@ from app.models.participant import Participant
 from app.models.user import User
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    # The limiter is intentionally process local; isolate independent test
+    # cases so one test's login attempts do not exhaust another's bucket.
+    from app.core import ratelimit
+
+    ratelimit._hits.clear()
+    yield
+    ratelimit._hits.clear()
+
+
 @pytest.fixture()
 def client():
     Base.metadata.create_all(bind=engine)

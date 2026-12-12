@@ -49,3 +49,17 @@ def test_demo_login_gives_seeded_user(client):
 
 def test_me_requires_authentication(client):
     assert client.get("/api/auth/me").status_code == 401
+
+
+def test_logout_all_revokes_copied_session_cookie(client):
+    response = client.post(
+        "/api/auth/signup",
+        json={"name": "Session User", "email": "session@example.com", "password": "Password@1"},
+    )
+    token = response.cookies["access_token"]
+    second_device = type(client)(app=client.app)
+    second_device.cookies.set("access_token", token)
+    assert second_device.get("/api/auth/me").status_code == 200
+
+    assert client.post("/api/auth/logout-all").status_code == 200
+    assert second_device.get("/api/auth/me").status_code == 401

@@ -4,6 +4,8 @@ Each test uses separate TestClients so host and guest have different
 session cookies, exactly like two browsers.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -52,6 +54,19 @@ def test_websocket_rejects_unknown_meeting(room):
         with connect(host, "99999999999", "Host User") as ws:
             ws.receive_json()
     assert exc.value.code == 4404
+
+
+def test_websocket_cannot_bypass_rest_join_and_passcode(room):
+    host, guest, _code = room
+    start = datetime.now(timezone.utc) + timedelta(days=1)
+    scheduled = host.post(
+        "/api/meetings/schedule",
+        json={"title": "Protected", "start_time": start.isoformat(), "passcode": "secret1"},
+    ).json()
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with connect(guest, scheduled["meeting_code"], "Guest User") as ws:
+            ws.receive_json()
+    assert exc.value.code == 4403
 
 
 def test_presence_welcome_and_peer_joined(room):
@@ -167,6 +182,68 @@ def test_host_mute_all_reaches_guest(room):
             host_ws.send_json({"type": "mute-all"})
             message = guest_ws.receive_json()
             assert message == {"type": "mute-all", "from_name": "Host User"}
+
+
+def test_host_can_disable_chat_and_server_rejects_messages(room):
+    host, guest, code = room
+    with connect(host, code, "Host User") as host_ws:
+        host_ws.receive_json()
+        with connect(guest, code, "Guest User") as guest_ws:
+            guest_ws.receive_json()
+            host_ws.receive_json()
+            host_ws.send_json({"type": "chat-permission", "enabled": False})
+            assert guest_ws.receive_json() == {"type": "chat-enabled", "enabled": False}
+            guest_ws.send_json({"type": "chat", "text": "should be blocked"})
+            assert "turned off" in guest_ws.receive_json()["message"]
+
+
+def test_host_lock_is_persisted_and_blocks_new_rest_join(room):
+    host, guest, code = room
+    newcomer = signup_client("Late Guest", "late@example.com")
+    with connect(host, code, "Host User") as host_ws:
+        host_ws.receive_json()
+        host_ws.send_json({"type": "lock-meeting", "enabled": True})
+        locked = host.get(f"/api/meetings/{code}")
+        assert locked.status_code == 200
+        assert locked.json()["locked"] is True
+        response = newcomer.post(
+            f"/api/meetings/{code}/join", json={"display_name": "Late Guest"}
+        )
+        assert response.status_code == 423
+        host_ws.send_json({"type": "lock-meeting", "enabled": False})
+        assert newcomer.post(
+            f"/api/meetings/{code}/join", json={"display_name": "Late Guest"}
+        ).status_code == 200
+
+
+def test_waiting_room_admission_is_enforced_and_broadcast(room):
+    host, _guest, code = room
+    late_guest = signup_client("Waiting Guest", "waiting@example.com")
+    with connect(host, code, "Host User") as host_ws:
+        host_welcome = host_ws.receive_json()
+        host_ws.send_json({"type": "waiting-room", "enabled": True})
+        joined = late_guest.post(
+            f"/api/meetings/{code}/join", json={"display_name": "Waiting Guest"}
+        )
+        assert joined.status_code == 200
+        assert joined.json()["is_waiting"] is True
+
+        with connect(late_guest, code, "Waiting Guest") as guest_ws:
+            waiting_welcome = guest_ws.receive_json()
+            assert waiting_welcome["admission"] == "waiting"
+            assert waiting_welcome["participants"] == []
+            waiting_notice = host_ws.receive_json()
+            assert waiting_notice["type"] == "peer-waiting"
+            waiting_peer_id = waiting_notice["peer"]["peer_id"]
+
+            host_ws.send_json(
+                {"type": "admit-participant", "peer_id": waiting_peer_id}
+            )
+            admitted = guest_ws.receive_json()
+            assert admitted["type"] == "admitted"
+            assert [p["peer_id"] for p in admitted["participants"]] == [host_welcome["peer_id"]]
+            joined_notice = host_ws.receive_json()
+            assert joined_notice["type"] == "peer-joined"
 
 
 def test_host_remove_disconnects_guest(room):

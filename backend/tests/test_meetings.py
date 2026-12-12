@@ -88,7 +88,7 @@ def test_invite_does_not_inherit_demo_host_identity(demo_client):
     assert demo_client.post(f"{path}/leave").json()["status"] == "live"
 
 
-def test_guest_join_keeps_future_meeting_upcoming(demo_client):
+def test_guest_cannot_join_future_meeting_before_start(demo_client):
     start = datetime.now(timezone.utc) + timedelta(days=1)
     scheduled = demo_client.post(
         "/api/meetings/schedule",
@@ -96,12 +96,49 @@ def test_guest_join_keeps_future_meeting_upcoming(demo_client):
     ).json()
     code = scheduled["meeting_code"]
     joined = demo_client.post(
-        f"/api/meetings/{code}/invite-join", json={"display_name": "Early Guest"}
+        f"/api/meetings/{code}/invite-join",
+        json={"display_name": "Early Guest", "passcode": scheduled["passcode"]},
     )
-    assert joined.status_code == 200
-    assert joined.json()["status"] == "scheduled"
+    assert joined.status_code == 403
+    assert "not started" in joined.json()["detail"].lower()
     demo_client.post("/api/auth/demo")
     assert code in [item["meeting_code"] for item in demo_client.get("/api/meetings/upcoming").json()]
+
+
+def test_monthly_recurrence_keeps_calendar_day_and_clamps_month_end(demo_client):
+    start = datetime(2027, 1, 31, 18, 30, tzinfo=timezone.utc)
+    created = demo_client.post(
+        "/api/meetings/schedule",
+        json={
+            "title": "Monthly review",
+            "start_time": start.isoformat(),
+            "recurrence": "monthly",
+            "recurrence_count": 3,
+        },
+    )
+    assert created.status_code == 201
+    occurrences = [
+        item for item in demo_client.get("/api/meetings/upcoming").json()
+        if item["title"] == "Monthly review"
+    ]
+    assert [datetime.fromisoformat(item["start_time"]).day for item in occurrences] == [31, 28, 31]
+
+
+def test_scheduled_meeting_can_be_edited_then_cancelled(demo_client):
+    start = datetime.now(timezone.utc) + timedelta(days=2)
+    created = demo_client.post(
+        "/api/meetings/schedule",
+        json={"title": "Review", "start_time": start.isoformat()},
+    ).json()
+    edited = demo_client.patch(
+        f"/api/meetings/{created['meeting_code']}",
+        json={"title": "Updated review", "start_time": (start + timedelta(days=1)).isoformat()},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["title"] == "Updated review"
+    cancelled = demo_client.delete(f"/api/meetings/{created['meeting_code']}")
+    assert cancelled.status_code == 200
+    assert created["meeting_code"] not in [m["meeting_code"] for m in demo_client.get("/api/meetings/upcoming").json()]
 
 
 def test_host_leave_is_separate_from_ending_for_everyone(demo_client):
