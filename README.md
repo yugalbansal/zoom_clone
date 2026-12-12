@@ -9,9 +9,12 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
 - **Landing page** (`/`) — the entry point for the workspace, guest join,
   sign-in, and account creation. The homepage uses the public December 2026
   Zoom reference layout and locally bundled brand, font, and product assets.
-- **Workplace home** (`/dashboard`) — a responsive Workplace app shell with
+- **MyHome portal** (`/dashboard`) — Zoom’s two-row web portal header, product
+  rail, account and plan cards, Host/Join/Schedule shortcuts, booking links,
+  Upcoming and Recent meetings, and portal footer.
+- **Workplace app home** (`/wc/home`) — a separate Workplace app shell with
   Home, Chat, Calendar, Contacts, and Settings navigation; New Meeting, Join,
-  Schedule, Upcoming, and Recent sections.
+  Schedule, quick links, and the calendar overview shown after ending a meeting.
 - **Workplace sections** (`/chat`, `/calendar`, `/contacts`) — local chat
   composition, a weekly calendar with meeting scheduling, and contact search
   and management.
@@ -61,7 +64,7 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
 ```
 frontend/
   src/app/            Pages: landing (/), workplace home (/dashboard),
-                      /chat, /calendar, /contacts, /login, /signup, /join,
+                      /wc/home, /chat, /calendar, /contacts, /login, /signup, /join,
                       /meeting/[code]
   src/components/     Navbar, modals, meeting cards, meeting-room and
                       landing-page pieces
