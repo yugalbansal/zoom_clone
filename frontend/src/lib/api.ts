@@ -70,3 +70,14 @@ export const api = {
   participants: (code: string) =>
     request<Participant[]>(`/api/meetings/${code}/participants`),
 };
+
+/**
+ * WebSocket URL for meeting signaling, derived from the API URL in one
+ * place so production (https/wss) and local (http/ws) both work.
+ * The session cookie rides along on the handshake; no token in the URL.
+ */
+export function meetingSocketUrl(code: string, displayName: string): string {
+  const base = API_URL.replace(/^http/, "ws").replace(/\/$/, "");
+  const params = new URLSearchParams({ display_name: displayName });
+  return `${base}/api/ws/meetings/${code}?${params.toString()}`;
+}

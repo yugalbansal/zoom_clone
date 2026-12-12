@@ -27,3 +27,24 @@ export interface Participant {
   role: "host" | "participant";
   joined_at: string;
 }
+
+/** One live connection in a meeting, as reported over the WebSocket. */
+export interface RoomPeer {
+  peerId: string;
+  userId: number;
+  displayName: string;
+  role: "host" | "participant";
+  muted: boolean;
+  videoOff: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  sender: string;
+  text: string;
+  sentAt: string;
+}
+
+export interface RoomParticipant extends RoomPeer {
+  isSelf: boolean;
+}
