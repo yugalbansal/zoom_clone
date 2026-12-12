@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Build output
+.next/
+out/
+dist/
+build/
+*.egg-info/
+
+# Environment and local data
+.env
+.env.local
+*.db
+*.sqlite
+*.sqlite3
+
+# Tooling
+.pytest_cache/
+.coverage
+.DS_Store
