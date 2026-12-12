@@ -174,3 +174,53 @@ def test_turning_waiting_room_off_admits_waiting_peers(room):
 
             guest_ws.send_json({"type": "chat", "text": "I am in"})
             assert host_ws.receive_json()["text"] == "I am in"
+
+
+
+def test_auto_end_ends_hostless_meeting(room, monkeypatch):
+    import asyncio
+
+    from app.routers import signaling as signaling_router
+
+    monkeypatch.setattr(signaling_router, "HOST_DISCONNECT_GRACE_SECONDS", 0.01)
+    host, _guest, code = room
+    meeting_id = host.get(f"/api/meetings/{code}").json()["id"]
+    # No host socket is connected: the grace timer ends the meeting
+    # instead of leaving it live and joinable forever.
+    asyncio.run(signaling_router._auto_end_meeting(code, meeting_id))
+    assert host.get(f"/api/meetings/{code}").json()["status"] == "ended"
+
+
+def test_auto_end_skips_when_host_is_present(room, monkeypatch):
+    import asyncio
+
+    from app.routers import signaling as signaling_router
+
+    monkeypatch.setattr(signaling_router, "HOST_DISCONNECT_GRACE_SECONDS", 0.01)
+    host, _guest, code = room
+    meeting_id = host.get(f"/api/meetings/{code}").json()["id"]
+    with connect(host, code, "Host User") as host_ws:
+        host_ws.receive_json()
+        asyncio.run(signaling_router._auto_end_meeting(code, meeting_id))
+    assert host.get(f"/api/meetings/{code}").json()["status"] != "ended"
+
+
+def test_reconnect_cancels_pending_auto_end(room, monkeypatch):
+    import asyncio
+
+    from app.routers import signaling as signaling_router
+
+    monkeypatch.setattr(signaling_router, "HOST_DISCONNECT_GRACE_SECONDS", 0.2)
+    host, _guest, code = room
+    meeting_id = host.get(f"/api/meetings/{code}").json()["id"]
+
+    async def schedule_then_cancel():
+        signaling_router._schedule_auto_end(code, meeting_id)
+        task = signaling_router._pending_auto_end[code]
+        signaling_router._cancel_auto_end(code)
+        await asyncio.sleep(0.4)
+        return task
+
+    task = asyncio.run(schedule_then_cancel())
+    assert task.cancelled()
+    assert host.get(f"/api/meetings/{code}").json()["status"] != "ended"

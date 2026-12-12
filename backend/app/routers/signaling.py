@@ -41,6 +41,23 @@ CLOSE_TOO_MANY_CONNECTIONS = 4413
 # reconnects well inside this) before the meeting ends itself.
 HOST_DISCONNECT_GRACE_SECONDS = 15
 
+# Pending auto-end timers by meeting code, so a host reconnecting
+# inside the grace period cancels the end instead of racing it.
+_pending_auto_end: dict[str, asyncio.Task] = {}
+
+
+def _cancel_auto_end(meeting_code: str) -> None:
+    task = _pending_auto_end.pop(meeting_code, None)
+    if task is not None and not task.done():
+        task.cancel()
+
+
+def _schedule_auto_end(meeting_code: str, meeting_id: int) -> None:
+    _cancel_auto_end(meeting_code)
+    _pending_auto_end[meeting_code] = asyncio.create_task(
+        _auto_end_meeting(meeting_code, meeting_id)
+    )
+
 
 def user_from_token_from_cookie(access_token: str | None):
     """Resolve + version-check the handshake credential (needs a session).
@@ -248,6 +265,8 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         owner=is_owner,
     )
     existing = signaling.registry.join(meeting_code, peer)
+    if peer.role == "host" and peer.admission == "admitted":
+        _cancel_auto_end(meeting_code)
     if not existing:
         # First connection creates the room: apply the feature defaults
         # the host chose when scheduling (notes / AI summary / questions).
@@ -378,7 +397,7 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
             if left.owner and not any(
                 p.role == "host" for p in signaling.registry.peers(meeting_code)
             ):
-                asyncio.create_task(_auto_end_meeting(meeting_code, meeting_id))
+                _schedule_auto_end(meeting_code, meeting_id)
             # Close the REST participant row when this was the user's last
             # connection (tab close without clicking Leave).
             still_present = any(
@@ -394,12 +413,19 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
 
 async def _auto_end_meeting(meeting_code: str, meeting_id: int) -> None:
     """End a meeting whose owner disconnected and never came back."""
-    await asyncio.sleep(HOST_DISCONNECT_GRACE_SECONDS)
+    try:
+        await asyncio.sleep(HOST_DISCONNECT_GRACE_SECONDS)
+    except asyncio.CancelledError:
+        return
+    finally:
+        _pending_auto_end.pop(meeting_code, None)
     if any(p.role == "host" for p in signaling.registry.peers(meeting_code)):
         return
     with SessionLocal() as db:
         meeting = db.get(Meeting, meeting_id)
-        if meeting is None or meeting.status == "ended":
+        # The id and code must still agree: never end a different
+        # meeting than the one whose owner disconnected.
+        if meeting is None or meeting.meeting_code != meeting_code or meeting.status == "ended":
             return
         meeting.status = "ended"
         for participant in db.scalars(
