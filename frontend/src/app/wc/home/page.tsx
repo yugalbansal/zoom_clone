@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CirclePlus, Clock3, Contact, Ellipsis, Home, MessageSquare, Search, Settings, VideoOff } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import MeetingFeedback from "@/components/MeetingFeedback";
 
 type ModalKind = "settings" | null;
 const rail = [
@@ -64,16 +65,17 @@ export default function DashboardPage() {
 
   return (
     <div className="flex h-dvh min-h-[620px] flex-col overflow-hidden bg-zoom-work-bg text-zoom-work-ink">
+      <MeetingFeedback />
       <header className="z-20 flex h-[64px] shrink-0 items-center gap-4 border-b border-zoom-work-line bg-white px-4 lg:px-5">
         <Link href="/" aria-label="Zoom home" className="flex shrink-0 items-center gap-3 border-r border-zoom-work-line pr-3">
           <Image src="/zoom-reference/logo-zoom@2x.png" alt="Zoom" width={88} height={27} className="h-auto w-[86px]" />
           <span className="hidden text-[23px] font-semibold tracking-tight sm:block">Workplace</span>
         </Link>
         <button type="button" className="hidden items-center gap-1 whitespace-nowrap px-2 text-sm text-zoom-work-muted hover:text-zoom-link-blue md:flex">Discover products<ChevronDown size={15}/></button>
-        <Link href="" className="hidden px-2 text-sm text-zoom-work-muted hover:text-zoom-link-blue xl:block">Pricing</Link>
+        <Link href="https://zoom.us/pricing" className="hidden px-2 text-sm text-zoom-work-muted hover:text-zoom-link-blue xl:block">Pricing</Link>
         <div className="hidden items-center gap-1 text-zoom-work-muted lg:flex"><button aria-label="Back" onClick={() => router.back()} className="rounded p-1 hover:bg-slate-100"><ChevronLeft size={18}/></button><button aria-label="Forward" onClick={() => router.forward()} className="rounded p-1 hover:bg-slate-100"><ChevronRight size={18}/></button><button aria-label="Recent" className="rounded p-1 hover:bg-slate-100"><Clock3 size={16}/></button></div>
         <label className="ml-auto flex h-9 w-full max-w-[290px] items-center gap-2 rounded-lg bg-zoom-work-field px-3 text-sm text-zoom-work-muted"><Search size={17}/><input aria-label="Search" placeholder="Search (Ctrl+K)" className="w-full bg-transparent outline-none placeholder:text-zoom-work-muted" /></label>
-        <div className="hidden items-center gap-2 md:flex"><Link href="" className="whitespace-nowrap px-2 text-sm text-zoom-work-muted">Admin Center</Link><Link href="" className="rounded-xl bg-zoom-work-field px-4 py-2 text-sm text-zoom-link-blue">Download</Link><Link href="" className="rounded-xl bg-zoom-link-blue px-4 py-2 text-sm font-medium text-white">Upgrade</Link></div>
+        <div className="hidden items-center gap-2 md:flex"><Link href="/profile" className="whitespace-nowrap px-2 text-sm text-zoom-work-muted">Admin Center</Link><Link href="/test" className="rounded-xl bg-zoom-work-field px-4 py-2 text-sm text-zoom-link-blue">Download</Link><Link href="/profile" className="rounded-xl bg-zoom-link-blue px-4 py-2 text-sm font-medium text-white">Upgrade</Link></div>
         <button type="button" aria-label="Notifications" className="hidden rounded-full p-2 text-zoom-work-muted hover:bg-slate-100 sm:block"><Bell size={18}/></button>
         <div className="relative">
           <button type="button" aria-label="Profile" aria-expanded={profileOpen} onClick={() => setProfileOpen(v => !v)} className="relative grid size-9 place-items-center rounded-full bg-blue-100 text-xs font-semibold text-blue-800">{initials}<span className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-white bg-green-500"/></button>

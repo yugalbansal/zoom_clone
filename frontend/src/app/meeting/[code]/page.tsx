@@ -3,22 +3,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Captions, Grid2X2, Presentation, VideoOff, Users, Heart, Hand, MonitorUp, Shield, MessageSquare, ChevronRight, Info, LayoutGrid, NotebookPen, Settings, ShieldCheck, Sparkles, X } from "lucide-react";
+import { Captions, Grid2X2, Presentation, VideoOff, Users, Heart, Hand, MonitorUp, Shield, MessageSquare, Info, LayoutGrid, NotebookPen, Settings, ShieldCheck, Sparkles, X } from "lucide-react";
 import styles from "./room.module.css";
 import HostTools from "@/components/meeting/HostTools";
 import Toolbar from "@/components/meeting/Toolbar";
 import SidePanel from "@/components/meeting/SidePanel";
 import VideoTile from "@/components/meeting/VideoTile";
+import Whiteboard from "@/components/meeting/Whiteboard";
+import BreakoutRooms from "@/components/meeting/BreakoutRooms";
+import NotesPanel from "@/components/meeting/NotesPanel";
 import CopyInviteButton from "@/components/CopyInviteButton";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { normaliseCodeInput } from "@/lib/format";
 import { useWebRtc } from "@/lib/use-webrtc";
-import type { ChatMessage, Meeting, RoomParticipant } from "@/lib/types";
+import { useCaptions } from "@/lib/use-captions";
+import { useActiveSpeaker } from "@/lib/use-active-speaker";
+import { summarise } from "@/lib/summary";
+import type { CaptionLine, ChatMessage, Meeting, RoomParticipant, WhiteboardStroke } from "@/lib/types";
 
 type Entry = { name?: string; muted?: boolean; videoOff?: boolean; shareOnly?: boolean };
 
-type PanelKind = "host" | "participants" | "chat" | null;
+type PanelKind = "host" | "participants" | "chat" | "breakout" | "notes" | null;
 type QuickPanel = "info" | "security" | "notes" | "ai" | "client" | "more" | "reactions" | "view" | null;
 
 export default function MeetingRoomPage({ params }: { params: { code: string } }) {
@@ -77,6 +83,36 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const [sharePrompt, setSharePrompt] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [displayName, setDisplayName] = useState("");
+  const [captionsOn, setCaptionsOn] = useState(false);
+  const [captionLines, setCaptionLines] = useState<CaptionLine[]>([]);
+  const [transcript, setTranscript] = useState<string[]>([]);
+  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
+  const [stopIncoming, setStopIncoming] = useState(false);
+  const [giveFeedback, setGiveFeedback] = useState(false);
+  const [aiStarted, setAiStarted] = useState(false);
+  const stopShareRef = useRef<() => void>(() => undefined);
+  const whiteboardOpenRef = useRef(false);
+  whiteboardOpenRef.current = whiteboardOpen;
+  const whiteboardNoticeRef = useRef(false);
+  const captionLanguage = typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
+
+  /** Keep the latest line per speaker on screen; finals go to the transcript. */
+  const addCaption = useCallback((peerId: string, speaker: string, text: string, final: boolean) => {
+    setCaptionLines(current => {
+      const others = current.filter(line => line.peerId !== peerId || line.final);
+      const next = [...others, { id: `${peerId}-${Date.now()}`, peerId, speaker, text, final, at: Date.now() }];
+      return next.slice(-4);
+    });
+    if (final) setTranscript(current => [...current, `${speaker}: ${text}`].slice(-2000));
+  }, []);
+
+  // Captions fade out a few seconds after the last words.
+  useEffect(() => {
+    if (!captionLines.length) return;
+    const timer = setTimeout(() => setCaptionLines(current => current.filter(line => Date.now() - line.at < 6000)), 6500);
+    return () => clearTimeout(timer);
+  }, [captionLines]);
 
   const roomClosed = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
@@ -124,7 +160,52 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     }, [router]),
     onError: useCallback((message: string) => setNotice(message), []),
     onReaction: useCallback((name: string, emoji: string) => setNotice(`${name} reacted ${emoji}`), []),
+    onCaption: useCallback((peerId: string, name: string, text: string, final: boolean) => addCaption(peerId, name, text, final), [addCaption]),
+    onWhiteboardStroke: useCallback((stroke: WhiteboardStroke) => {
+      setStrokes(current => [...current, stroke]);
+      if (!whiteboardOpenRef.current && !whiteboardNoticeRef.current) {
+        whiteboardNoticeRef.current = true;
+        setNotice("Someone is drawing on the meeting whiteboard. Open it from More > Whiteboards.");
+      }
+    }, []),
+    onWhiteboardReset: useCallback((next: WhiteboardStroke[]) => setStrokes(next), []),
+    onShareStopped: useCallback((message: string) => { stopShareRef.current(); setNotice(message); }, []),
+    onForceMute: useCallback((message: string) => { applyMute(true); setNotice(message); }, [applyMute]),
+    onForceVideoOff: useCallback((message: string) => {
+      streamRef.current?.getVideoTracks().forEach(track => (track.enabled = false));
+      setVideoOff(true);
+      setNotice(message);
+    }, []),
+    onAskStartVideo: useCallback((fromName: string) => setNotice(`${fromName} is asking you to start your video.`), []),
+    onRenamed: useCallback((name: string) => setDisplayName(name), []),
+    onBreakoutMessage: useCallback((fromName: string, text: string) => setNotice(`Message from ${fromName}: ${text}`), []),
+    onBreakoutMoved: useCallback((_group: number, roomName: string) => { setNotice(`You joined ${roomName}.`); setCaptionLines([]); }, []),
   });
+
+  const permissions = room.permissions;
+  const isHost = room.selfRole === "host";
+  const captions = useCaptions({
+    enabled: captionsOn && (isHost || permissions.captions) && room.connected,
+    muted,
+    language: captionLanguage,
+    onText: (text, final) => {
+      room.sendCaption(text, final);
+      addCaption(room.selfPeerId ?? "self", displayName || "You", text, final);
+    },
+  });
+  useEffect(() => {
+    if (captionsOn && !isHost && !permissions.captions) {
+      setCaptionsOn(false);
+      setNotice("The host has turned off captions.");
+    }
+  }, [captionsOn, isHost, permissions.captions]);
+
+  // "Stop Incoming Video": stop rendering every remote camera locally.
+  useEffect(() => {
+    Object.values(room.remoteStreams).forEach(stream => stream.getVideoTracks().forEach(track => (track.enabled = !stopIncoming)));
+  }, [room.remoteStreams, stopIncoming]);
+
+  const activeSpeaker = useActiveSpeaker({ ...room.remoteStreams, [room.selfPeerId ?? "self"]: muted ? null : localStream });
 
   // Join (or rejoin after refresh) once the session is known. The backend
   // de-duplicates active participant rows for the same account.
@@ -164,16 +245,22 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       try {
         const shareOnly = Boolean(entryRef.current.shareOnly);
         const wantsVideo = !shareOnly && !entryRef.current.videoOff;
-        const wantsAudio = !shareOnly && !entryRef.current.muted;
-        if (!wantsVideo && !wantsAudio) {
+        // The microphone is always opened (just disabled while muted), so
+        // "Unmute" works instantly without a second permission prompt.
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: wantsVideo, audio: true });
+        } catch (error) {
+          if (!wantsVideo) throw error;
+          // No camera (or camera denied): keep audio rather than nothing.
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           setVideoOff(true);
-          setMuted(true);
-          return;
+          setCameraError("Your camera is unavailable. You joined with audio only.");
         }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: wantsVideo,
-          audio: wantsAudio,
-        });
+        if (shareOnly) {
+          stream.getAudioTracks().forEach((track) => (track.enabled = false));
+          setMuted(true);
+        }
         if (cancelled || roomClosed.current) {
           stream.getTracks().forEach((track) => track.stop());
           return;
@@ -206,12 +293,32 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     };
   }, [meeting]);
 
-  function toggleMute() {
+  async function toggleMute() {
+    if (muted && !isHost && !permissions.unmute_self) {
+      setNotice("The host has disabled unmuting for participants.");
+      return;
+    }
+    if (muted && !streamRef.current?.getAudioTracks().length) {
+      try {
+        const microphone = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = new MediaStream([...(streamRef.current?.getVideoTracks() ?? []), ...microphone.getAudioTracks()]);
+        streamRef.current = stream;
+        setLocalStream(stream);
+        setCameraError("");
+      } catch {
+        setCameraError("Microphone access was denied. Allow it in your browser settings to unmute.");
+        return;
+      }
+    }
     applyMute(!muted);
   }
 
   async function toggleVideo() {
     const next = !videoOff;
+    if (!next && !isHost && !permissions.start_video) {
+      setNotice("The host has disabled starting video for participants.");
+      return;
+    }
     const previous = streamRef.current;
     if (!next && !previous?.getVideoTracks().length) {
       try {
@@ -239,13 +346,28 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     setScreenStream(null);
     setSharing(false);
     room.setScreenTrack(null);
-    // room.setScreenTrack is stable; the room object identity is not.
+    room.setShareState(false);
+    // room.setScreenTrack / setShareState are stable; the room object is not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [room.setScreenTrack]);
+  }, [room.setScreenTrack, room.setShareState]);
+  stopShareRef.current = () => { if (screenStreamRef.current) stopSharing(); };
 
   async function toggleShare() {
     if (sharing) {
       stopSharing();
+      return;
+    }
+    if (!isHost && !permissions.share_screen) {
+      setNotice("The host has disabled screen sharing for participants.");
+      return;
+    }
+    const currentSharer = room.peers.find(peer => peer.sharing && peer.group === room.selfGroup);
+    if (currentSharer && !isHost && !permissions.share_multiple) {
+      setNotice(`You cannot share while ${currentSharer.displayName} is sharing.`);
+      return;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setNotice("Screen sharing is not supported on this device's browser.");
       return;
     }
     try {
@@ -260,6 +382,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       setSharing(true);
       // Send the screen to peers instead of the camera track.
       room.setScreenTrack(stream.getVideoTracks()[0]);
+      room.setShareState(true);
       stream.getVideoTracks()[0].addEventListener("ended", stopSharing);
     } catch {
       setCameraError("Screen sharing was cancelled or denied.");
@@ -275,7 +398,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     }
     streamRef.current?.getTracks().forEach((track) => track.stop());
     screenStreamRef.current?.getTracks().forEach((track) => track.stop());
-    router.push("/wc/home");
+    router.push(giveFeedback ? `/wc/home?feedback=${code}` : "/wc/home");
   }
 
   async function endForEveryone() {
@@ -286,7 +409,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       streamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
       setConfirmEnd(false);
-      router.replace("/wc/home");
+      router.replace(giveFeedback ? `/wc/home?feedback=${code}` : "/wc/home");
     } catch (err) {
       setNotice(err instanceof ApiError ? err.message : "Could not end the meeting.");
     } finally {
@@ -314,6 +437,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     videoOff,
     handRaised,
     admission: room.selfAdmission,
+    group: room.selfGroup,
+    sharing,
     isSelf: true,
   };
   const allParticipants: RoomParticipant[] = [
@@ -321,12 +446,103 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     ...room.peers.map((peer) => ({ ...peer, isSelf: false })),
   ];
 
+  const meetingTitle = meeting?.type === "instant" ? `${meeting.host_name}'s Zoom Meeting` : meeting?.title ?? "Meeting";
+
+  // Media tiles: only people in the same session or breakout room.
+  const roomPeers = room.peers
+    .filter(peer => peer.group === room.selfGroup)
+    .filter(peer => !hideNonVideo || !peer.videoOff || peer.sharing)
+    .sort((a, b) => galleryOrder === "Display name" ? a.displayName.localeCompare(b.displayName) : 0);
+  const selfTileId = room.selfPeerId ?? "self";
+  const selfTile = (fill: boolean) => sharing && screenStream
+    ? <VideoTile key={selfTileId} stream={screenStream} name={`${displayName || "You"} is sharing`} muted={muted} videoOff={false} contain fill={fill} />
+    : <VideoTile key={selfTileId} stream={localStream} name={displayName || user?.name || "You"} muted={muted} videoOff={videoOff} isLocal fill={fill} speaking={activeSpeaker === selfTileId && !muted} handRaised={handRaised} />;
+  const peerTile = (peer: (typeof roomPeers)[number], fill: boolean) => (
+    <VideoTile
+      key={peer.peerId}
+      stream={room.remoteStreams[peer.peerId] ?? null}
+      name={peer.sharing ? `${peer.displayName} is sharing` : peer.displayName}
+      muted={peer.muted}
+      videoOff={peer.videoOff && !peer.sharing || stopIncoming}
+      contain={peer.sharing}
+      fill={fill}
+      speaking={activeSpeaker === peer.peerId}
+      handRaised={peer.handRaised}
+    />
+  );
+  // Speaker View features whoever is sharing, else whoever is talking.
+  const featured = roomPeers.find(peer => peer.sharing) ?? roomPeers.find(peer => peer.peerId === activeSpeaker) ?? roomPeers[0];
+  let stage: React.ReactNode;
+  if (whiteboardOpen) {
+    stage = <div className="flex h-full w-full gap-2 p-2"><div className="min-w-0 flex-1"><Whiteboard strokes={strokes} canDraw={isHost || permissions.whiteboard} canClear={isHost} onStroke={stroke => { setStrokes(current => [...current, stroke]); room.sendStroke(stroke); }} onClear={() => { setStrokes([]); room.clearWhiteboard(); }} onClose={() => setWhiteboardOpen(false)} /></div><div className="hidden w-48 shrink-0 flex-col gap-2 overflow-y-auto lg:flex">{!hideSelf && <div className="h-28 shrink-0">{selfTile(true)}</div>}{roomPeers.map(peer => <div key={peer.peerId} className="h-28 shrink-0">{peerTile(peer, true)}</div>)}</div></div>;
+  } else if (roomPeers.length === 0) {
+    stage = <div className="grid aspect-video h-full max-h-full w-full max-w-[177.778dvh] grid-cols-1 grid-rows-1">{hideSelf ? <p className="self-center text-center text-white/60">Self view is hidden</p> : selfTile(true)}</div>;
+  } else if (layout === "Speaker View" && featured) {
+    const strip = roomPeers.filter(peer => peer.peerId !== featured.peerId);
+    stage = <div className="flex h-full w-full flex-col gap-2 p-2"><div className="min-h-0 flex-1">{peerTile(featured, true)}</div><div className="flex h-24 shrink-0 gap-2 overflow-x-auto sm:h-28">{!hideSelf && <div className="aspect-video h-full shrink-0">{selfTile(true)}</div>}{strip.map(peer => <div key={peer.peerId} className="aspect-video h-full shrink-0">{peerTile(peer, true)}</div>)}</div></div>;
+  } else {
+    const count = roomPeers.length + (hideSelf ? 0 : 1);
+    const columns = count <= 1 ? "grid-cols-1" : count <= 4 ? "grid-cols-1 sm:grid-cols-2" : count <= 9 ? "grid-cols-2 lg:grid-cols-3" : "grid-cols-2 md:grid-cols-3 xl:grid-cols-4";
+    stage = <div className={`grid h-full w-full content-center items-stretch gap-2 overflow-y-auto p-2 ${columns}`}>{!hideSelf && selfTile(false)}{roomPeers.map(peer => peerTile(peer, false))}</div>;
+  }
+
+  const breakoutsAvailable = isHost || room.breakoutRooms.length > 0;
+  const moreActions = [
+    {
+      label: captionsOn ? "Hide Captions" : "Show Captions",
+      icon: Captions,
+      onSelect: () => setCaptionsOn(value => !value),
+      disabled: !captions.supported || (!isHost && !permissions.captions),
+      title: !captions.supported ? "Live captions use speech recognition available in Chrome and Edge" : !isHost && !permissions.captions ? "The host has turned off captions" : "Live captions",
+    },
+    {
+      label: "Breakout Rooms",
+      icon: Grid2X2,
+      onSelect: () => setPanel("breakout"),
+      disabled: !breakoutsAvailable,
+      title: breakoutsAvailable ? "Breakout rooms" : "The host has not opened breakout rooms",
+    },
+    {
+      label: whiteboardOpen ? "Close Whiteboard" : "Whiteboards",
+      icon: Presentation,
+      onSelect: () => setWhiteboardOpen(value => !value),
+      disabled: false,
+      title: "Shared whiteboard",
+    },
+    { label: "Settings", icon: Settings, onSelect: () => setQuickPanel("security"), disabled: false, title: "Meeting settings" },
+    {
+      label: stopIncoming ? "Start Incoming Video" : "Stop Incoming Video",
+      icon: VideoOff,
+      onSelect: () => setStopIncoming(value => !value),
+      disabled: false,
+      title: "Stop showing other participants' video",
+    },
+  ];
+
+  const summaryLines = [...transcript, ...messages.map(message => `${message.sender}: ${message.text}`)];
+  const summary = summarise(summaryLines);
+  const showSummary = aiSummary && (isHost || permissions.ai_summary);
+  const showQuestions = aiQuestions && (isHost || permissions.ai_questions);
+  const aiSummaryView = (
+    <div className="max-h-[50vh] space-y-3 overflow-y-auto text-sm">
+      {captions.error && <p className="text-amber-200">{captions.error}</p>}
+      {summaryLines.length === 0 ? <p className="text-white/60">Listening… The summary builds from live captions and chat as the meeting goes on.</p> : <>
+        {showSummary && <section><h3 className="mb-1 font-semibold">Summary</h3>{summary.keyPoints.length ? <ul className="list-disc space-y-1 pl-5 text-white/80">{summary.keyPoints.map(point => <li key={point}>{point}</li>)}</ul> : <p className="text-white/60">Not enough discussion yet.</p>}</section>}
+        {showSummary && summary.actionItems.length > 0 && <section><h3 className="mb-1 font-semibold">Next steps</h3><ul className="list-disc space-y-1 pl-5 text-white/80">{summary.actionItems.map(item => <li key={item}>{item}</li>)}</ul></section>}
+        {showQuestions && <section><h3 className="mb-1 font-semibold">Questions asked</h3>{summary.questions.length ? <ul className="list-disc space-y-1 pl-5 text-white/80">{summary.questions.map(question => <li key={question}>{question}</li>)}</ul> : <p className="text-white/60">No questions yet.</p>}</section>}
+        {!showSummary && !showQuestions && <p className="text-white/60">Turn on Meeting summary or Meeting questions above.</p>}
+        <p className="text-xs text-white/45">Based on {summary.wordCount} words of captions and chat.</p>
+      </>}
+      <button type="button" onClick={() => setAiStarted(false)} className="w-full rounded-full border border-white/30 px-4 py-2 text-sm">Stop Zoom AI</button>
+    </div>
+  );
+
   return (
     <div className={styles.room} onPointerMove={revealControls} onPointerDown={revealControls} onKeyDown={revealControls}>
       <div className={styles.conference} data-idle={!controlsActive && !quickPanel && !panel && !confirmEnd} data-docked={Boolean(panel)}>
       <header className="z-10 flex h-12 shrink-0 items-center gap-2 bg-zoom-room-topbar pl-1 pr-5">
         <button type="button" aria-label="Meeting information" onClick={() => setQuickPanel(quickPanel === "info" ? null : "info")} className="rounded p-1 text-white hover:bg-white/10"><Info size={17} aria-hidden /></button>
-        <h1 className="min-w-0 flex-1 truncate text-xs font-semibold">{meeting?.type === "instant" ? `${meeting.host_name}'s Zoom Meeting` : meeting?.title ?? "Meeting"}</h1>
+        <h1 className="min-w-0 flex-1 truncate text-xs font-semibold">{meetingTitle}</h1>
         {!room.connected && meeting && <span className="mr-2 text-xs text-white/50">Connecting…</span>}
         <div className="flex items-center gap-1">
           <button type="button" aria-label="Meeting security" onClick={() => setQuickPanel(quickPanel === "security" ? null : "security")} className="grid size-7 place-items-center rounded-full text-green-400 hover:bg-white/10"><ShieldCheck className="size-4" /></button>
@@ -340,14 +556,14 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
 
       {quickPanel && <aside data-room-popover={quickPanel} className={`${quickPanel === "more" ? styles.more : ""} absolute right-3 z-30 w-[min(360px,calc(100vw-24px))] rounded-lg border border-zoom-room-divider bg-zoom-room-panel p-4 shadow-2xl ${quickPanel === "more" ? "bottom-[62px]" : "top-[54px]"}`}>
         <div className={["more", "client", "view"].includes(quickPanel) ? "sr-only focus-within:not-sr-only" : "mb-3 flex items-center justify-between"}><h2 className="font-semibold">{quickPanel === "info" ? "Meeting information" : quickPanel === "security" ? "Enhanced encryption is on" : quickPanel === "notes" ? "My Notes" : quickPanel === "ai" ? "Start Zoom AI" : quickPanel === "reactions" ? "Reactions" : quickPanel === "view" ? "View" : "More"}</h2><button type="button" aria-label="Close" onClick={() => setQuickPanel(null)} className="rounded p-1 text-white/70 hover:bg-white/10"><X className="h-4 w-4" /></button></div>
-        {quickPanel === "client" && <><p>Join from Zoom Workplace app for best media quality.</p><button className="mt-3 float-right rounded-full bg-zoom-room-blue px-3 text-xs leading-5" onClick={() => { setQuickPanel(null); setNotice("You are connected through the browser. Desktop switching is unavailable in this demo."); }}>Switch ↗</button></>}
+        {quickPanel === "client" && <><p>Join from Zoom Workplace app for best media quality.</p><button className="mt-3 float-right rounded-full bg-zoom-room-blue px-3 text-xs leading-5" onClick={() => { setQuickPanel(null); setNotice("You're in the browser meeting. Audio, video, sharing, chat, captions, whiteboard and breakout rooms all work here."); }}>Switch ↗</button></>}
         {quickPanel === "info" && <div className="space-y-3 text-sm"><p>Meeting ID　{code}</p><CopyInviteButton meetingCode={code} /></div>}
         {quickPanel === "view" && <div className="space-y-1 text-sm">{(["Speaker View", "Gallery View", "Multi-speaker View"] as const).map(option => <button key={option} type="button" onClick={() => { setLayout(option); setQuickPanel(null); }} className="flex w-full items-center rounded px-2 py-2 text-left hover:bg-white/10"><span className="w-5">{layout === option ? "✓" : ""}</span>{option}</button>)}<div className="my-2 border-t border-white/15"/><button type="button" onClick={() => setSortMenu(v => !v)}>Sort Gallery By ›</button>{sortMenu && ["Join order", "Display name"].map(order => <button key={order} onClick={() => { setGalleryOrder(order); setSortMenu(false); }}>{galleryOrder === order ? "✓ " : ""}{order}</button>)}<button onClick={() => setGalleryOrder("Join order")}>Follow Host’s Video Order</button><div className="border-t border-white/15"/><button type="button" onClick={() => setHideSelf(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideSelf ? "Show Self View" : "Hide Self View"}</button><button type="button" onClick={() => setHideNonVideo(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideNonVideo ? "Show Non-video Participants" : "Hide Non-video Participants"}</button><div className="my-2 border-t border-white/15"/><button type="button" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen(); setQuickPanel(null); }} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">Fullscreen</button></div>}
         {quickPanel === "security" && <><p className="text-sm leading-5 text-white/60">You are connected to this meeting with enhanced encryption.</p><div className="my-4 flex justify-between border-b border-white/10 pb-3 text-sm"><span className="text-white/60">Encryption</span><span>Enabled</span></div><button onClick={() => { setQuickPanel(null); setPanel("host"); }} className="block py-2 text-sm text-blue-300">Security settings</button></>}
-        {quickPanel === "notes" && <><p className="mb-3 text-xs leading-5 text-white/60">Take notes or use meeting transcript to create a personal summary for you.</p><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Use meeting transcript<input type="checkbox" checked={useTranscript} onChange={e => setUseTranscript(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm"><span>Auto-start note for<br/> future meetings</span><input type="checkbox" checked={autoNotes} onChange={e => setAutoNotes(e.target.checked)} className="accent-blue-500" /></label><button onClick={() => { setNotice("Notes are ready for this meeting."); setQuickPanel(null); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start taking notes</button></>}
-        {quickPanel === "ai" && <><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting questions<input type="checkbox" checked={aiQuestions} onChange={e => setAiQuestions(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting summary<input type="checkbox" checked={aiSummary} onChange={e => setAiSummary(e.target.checked)} className="accent-blue-500" /></label><button onClick={() => { setNotice("AI processing is unavailable in this demo."); setQuickPanel(null); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start Zoom AI</button></>}
+        {quickPanel === "notes" && <><p className="mb-3 text-xs leading-5 text-white/60">Take notes or use meeting transcript to create a personal summary for you.</p><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Use meeting transcript<input type="checkbox" checked={useTranscript} onChange={e => setUseTranscript(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm"><span>Auto-start note for<br/> future meetings</span><input type="checkbox" checked={autoNotes} onChange={e => setAutoNotes(e.target.checked)} className="accent-blue-500" /></label>{!isHost && !permissions.notes ? <p className="text-center text-xs text-white/60">The host has turned off My Notes for participants.</p> : <button onClick={() => { setQuickPanel(null); setPanel("notes"); if (useTranscript && !captionsOn && (isHost || permissions.captions) && captions.supported) setCaptionsOn(true); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start taking notes</button>}</>}
+        {quickPanel === "ai" && <><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting questions<input type="checkbox" checked={aiQuestions} onChange={e => setAiQuestions(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting summary<input type="checkbox" checked={aiSummary} onChange={e => setAiSummary(e.target.checked)} className="accent-blue-500" /></label>{aiStarted ? aiSummaryView : <button onClick={() => { setAiStarted(true); if (!captionsOn && (isHost || permissions.captions) && captions.supported) setCaptionsOn(true); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start Zoom AI</button>}</>}
         {quickPanel === "reactions" && <div className="grid grid-cols-6 gap-2">{["👏", "👍", "❤️", "😂", "🎉", "☝️"].map(reaction => <button key={reaction} type="button" onClick={() => { room.sendReaction(reaction); setNotice(`You reacted ${reaction}`); setQuickPanel(null); }} className="rounded-lg bg-white/[0.06] p-2 text-xl hover:bg-white/15">{reaction}</button>)}</div>}
-        {quickPanel === "more" && <div className="space-y-1 text-sm"><div className={styles.compactActions}>{[...(room.selfRole === "host" ? ["Host tools"] : ["Raise hand"]), "Participants", "Share", "Chat", "React"].map(label => <button key={label} onClick={() => { setQuickPanel(null); if (label === "Participants") setPanel("participants"); if (label === "Chat") setPanel("chat"); if (label === "Host tools") setPanel("host"); if (label === "React") setQuickPanel("reactions"); if (label === "Raise hand") { const next = !handRaised; setHandRaised(next); room.raiseHand(next); } if (label === "Share") void toggleShare(); }}>{label === "Participants" ? <Users/> : label === "Chat" ? <MessageSquare/> : label === "React" ? <Heart/> : label === "Share" ? <MonitorUp/> : label === "Raise hand" ? <Hand/> : <Shield/>}{label}</button>)}</div><div className="grid grid-cols-3 gap-1 text-center text-xs">{([{label: "Show Captions", icon: Captions}, {label: "Breakout Rooms", icon: Grid2X2}, {label: "Whiteboards", icon: Presentation}, {label: "Settings", icon: Settings}, {label: "Stop Incoming Video", icon: VideoOff}]).map(({label, icon: Icon}) => <button key={label} type="button" onClick={() => { if (label === "Settings") setQuickPanel("security"); }} disabled={label !== "Settings"} title={label === "Settings" ? "Meeting settings" : `${label} is unavailable in this meeting`} className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded p-1 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"><Icon size={16} strokeWidth={1.7} aria-hidden /><span>{label}</span></button>)}</div><div className="mt-2 border-t border-white/15 pt-2 text-center text-xs text-white/65">Reset to default <button type="button" onClick={() => setNotice("Meeting controls are set to default.")} className="ml-2 text-[#2d8cff]">Reset</button></div></div>}
+        {quickPanel === "more" && <div className="space-y-1 text-sm"><div className={styles.compactActions}>{[...(room.selfRole === "host" ? ["Host tools"] : ["Raise hand"]), "Participants", "Share", "Chat", "React"].map(label => <button key={label} onClick={() => { setQuickPanel(null); if (label === "Participants") setPanel("participants"); if (label === "Chat") setPanel("chat"); if (label === "Host tools") setPanel("host"); if (label === "React") setQuickPanel("reactions"); if (label === "Raise hand") { const next = !handRaised; setHandRaised(next); room.raiseHand(next); } if (label === "Share") void toggleShare(); }}>{label === "Participants" ? <Users/> : label === "Chat" ? <MessageSquare/> : label === "React" ? <Heart/> : label === "Share" ? <MonitorUp/> : label === "Raise hand" ? <Hand/> : <Shield/>}{label}</button>)}</div><div className="grid grid-cols-3 gap-1 text-center text-xs">{moreActions.map(({label, icon: Icon, onSelect, disabled, title}) => <button key={label} type="button" onClick={() => { setQuickPanel(null); onSelect(); }} disabled={disabled} title={title} className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded p-1 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"><Icon size={16} strokeWidth={1.7} aria-hidden /><span>{label}</span></button>)}</div><div className="mt-2 border-t border-white/15 pt-2 text-center text-xs text-white/65">Reset to default <button type="button" onClick={() => { setLayout("Speaker View"); setHideSelf(false); setHideNonVideo(false); setStopIncoming(false); setGalleryOrder("Join order"); setQuickPanel(null); setNotice("View settings were reset to default."); }} className="ml-2 text-[#2d8cff]">Reset</button></div></div>}
       </aside>}
 
       {sharePrompt && meeting && (
@@ -370,39 +586,16 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
         </p>
       )}
 
+      {room.selfGroup > 0 && (
+        <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zoom-room-panel px-3 py-2 text-sm">
+          <span>You are in {room.breakoutRooms[room.selfGroup - 1] ?? `Room ${room.selfGroup}`}</span>
+          <button type="button" onClick={() => room.joinBreakout(0)} className="rounded-full bg-zoom-room-blue px-3 py-1 text-xs font-semibold">Leave Room</button>
+        </div>
+      )}
       {room.selfAdmission === "waiting" ? <div className="grid min-h-0 flex-1 place-items-center bg-zoom-room-bg text-center text-white"><div><div className="mx-auto mb-5 size-10 animate-spin rounded-full border-4 border-white/20 border-t-blue-400"/><h2 className="text-xl font-medium">Please wait for the host to admit you</h2><p className="mt-2 text-sm text-white/55">You’re in the waiting room.</p><button onClick={leave} className="mt-6 rounded-lg bg-white/10 px-4 py-2 text-sm">Leave meeting</button></div></div> : <div className={styles.stage} onPointerEnter={() => { if (quickPanel === "notes" || quickPanel === "ai") setQuickPanel(null); }}>
-        <main className="flex min-w-0 flex-1 items-center justify-center overflow-hidden bg-zoom-room-bg p-0">
-          <div
-            className={`grid h-full w-full items-stretch gap-2 ${room.peers.length === 0 ? "aspect-video max-h-full max-w-[177.778dvh] grid-cols-1 grid-rows-1" : layout === "Speaker View" ? "grid-cols-1 overflow-y-auto p-2" : "grid-cols-1 overflow-y-auto p-2 md:grid-cols-2"}`}
-          >
-            {!hideSelf && (sharing && screenStream ? (
-              <VideoTile
-                stream={screenStream}
-                name={`${displayName || "You"} is sharing`}
-                muted={muted}
-                videoOff={false}
-                fill={room.peers.length === 0}
-              />
-            ) : (
-              <VideoTile
-                stream={localStream}
-                name={displayName || user?.name || "You"}
-                muted={muted}
-                videoOff={videoOff}
-                isLocal
-                fill={room.peers.length === 0}
-              />
-            ))}
-            {room.peers.filter(peer => !hideNonVideo || !peer.videoOff).sort((a, b) => galleryOrder === "Display name" ? a.displayName.localeCompare(b.displayName) : 0).map((peer) => (
-              <VideoTile
-                key={peer.peerId}
-                stream={room.remoteStreams[peer.peerId] ?? null}
-                name={peer.displayName}
-                muted={peer.muted}
-                videoOff={peer.videoOff}
-              />
-            ))}
-          </div>
+        <main className="relative flex min-w-0 flex-1 items-center justify-center overflow-hidden bg-zoom-room-bg p-0">
+          {stage}
+          {captionLines.length > 0 && <div aria-live="polite" className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex flex-col items-center gap-1 px-4">{captionLines.map(line => <p key={line.id} className="max-w-3xl rounded bg-black/75 px-3 py-1 text-center text-sm leading-6 sm:text-base"><span className="font-semibold text-white/70">{line.speaker}: </span>{line.text}</p>)}</div>}
         </main>
 
 
@@ -429,8 +622,10 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
         onMore={() => setQuickPanel(quickPanel === "more" ? null : "more")}
       />}
       </div>
-        <HostTools open={panel === "host" && room.selfRole === "host"} onClose={() => setPanel(null)} onMuteAll={room.muteAll} waitingRoom={room.waitingRoom} locked={room.locked} chatEnabled={room.chatEnabled} onToggleWaitingRoom={room.setWaitingRoom} onToggleLocked={room.setMeetingLocked} onToggleChat={room.setChatPermission} />
-        {panel && panel !== "host" && (
+        <HostTools open={panel === "host" && isHost} onClose={() => setPanel(null)} onMuteAll={room.muteAll} waitingRoom={room.waitingRoom} locked={room.locked} chatEnabled={room.chatEnabled} permissions={permissions} onToggleWaitingRoom={room.setWaitingRoom} onToggleLocked={room.setMeetingLocked} onToggleChat={room.setChatPermission} onPermissions={room.updatePermissions} onBreakoutRooms={() => setPanel("breakout")} />
+        {panel === "breakout" && <BreakoutRooms isHost={isHost} participants={allParticipants} rooms={room.breakoutRooms} selfGroup={room.selfGroup} onOpen={room.openBreakouts} onClose={room.closeBreakouts} onBroadcast={text => { room.broadcastToBreakouts(text); setNotice("Message sent to all rooms."); }} onJoin={room.joinBreakout} onDismiss={() => setPanel(null)} />}
+        {panel === "notes" && meeting && <NotesPanel code={code} title={meetingTitle} transcript={transcript} useTranscript={useTranscript} onClose={() => setPanel(null)} />}
+        {(panel === "participants" || panel === "chat") && (
           <SidePanel
             kind={panel}
             participants={allParticipants}
@@ -444,11 +639,17 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
             onAdmitParticipant={room.admitParticipant}
             onClose={() => setPanel(null)}
             onInvite={() => { void navigator.clipboard.writeText(`${window.location.origin}/join?code=${code}`).then(() => setNotice("Invite link copied."), () => setNotice("Could not copy the invite link.")); }}
-            onMore={() => { if (room.selfRole === "host") setPanel("host"); }}
-            meetingTitle={meeting?.type === "instant" ? `${meeting.host_name}'s Zoom Meeting` : meeting?.title ?? "Meeting Group Chat"}
+            onMore={() => { if (isHost) setPanel("host"); }}
+            meetingTitle={room.selfGroup > 0 ? room.breakoutRooms[room.selfGroup - 1] ?? "Breakout Room" : meetingTitle}
+            onMuteParticipant={room.muteParticipant}
+            onAskStartVideo={room.askStartVideo}
+            onMakeHost={room.makeHost}
+            onRename={room.rename}
+            canRenameSelf={isHost || permissions.rename_self}
+            breakoutRooms={room.breakoutRooms}
           />
         )}
-      {confirmEnd && <div className="absolute inset-0 z-30 bg-black/30" onClick={() => setConfirmEnd(false)}><div role="dialog" aria-modal="true" aria-labelledby="end-meeting-heading" onClick={e => e.stopPropagation()} className="absolute bottom-[4.6rem] right-3 w-[250px] rounded-xl bg-neutral-900 p-3 shadow-xl"><h2 id="end-meeting-heading" className="sr-only">End meeting</h2><button type="button" disabled={ending} onClick={endForEveryone} className="mb-2 w-full rounded-lg bg-zoom-work-red px-4 py-2 text-sm font-medium disabled:opacity-60">{ending ? "Ending…" : "End Meeting for All"}</button><button type="button" onClick={leave} className="w-full rounded-lg bg-neutral-800 px-4 py-2 text-sm font-medium hover:bg-neutral-700">Leave Meeting</button></div><div className="absolute bottom-3 right-4 flex items-center gap-5"><label className="flex items-center gap-2 text-xs"><input type="checkbox" className="accent-blue-500" />Give feedback</label><button type="button" onClick={() => setConfirmEnd(false)} className="rounded-lg bg-neutral-900 px-4 py-2 text-sm">Cancel</button></div></div>}
+      {confirmEnd && <div className="absolute inset-0 z-30 bg-black/30" onClick={() => setConfirmEnd(false)}><div role="dialog" aria-modal="true" aria-labelledby="end-meeting-heading" onClick={e => e.stopPropagation()} className="absolute bottom-[4.6rem] right-3 w-[250px] rounded-xl bg-neutral-900 p-3 shadow-xl"><h2 id="end-meeting-heading" className="sr-only">End meeting</h2><button type="button" disabled={ending} onClick={endForEveryone} className="mb-2 w-full rounded-lg bg-zoom-work-red px-4 py-2 text-sm font-medium disabled:opacity-60">{ending ? "Ending…" : "End Meeting for All"}</button><button type="button" onClick={leave} className="w-full rounded-lg bg-neutral-800 px-4 py-2 text-sm font-medium hover:bg-neutral-700">Leave Meeting</button></div><div className="absolute bottom-3 right-4 flex items-center gap-5"><label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={giveFeedback} onChange={event => setGiveFeedback(event.target.checked)} className="accent-blue-500" />Give feedback</label><button type="button" onClick={() => setConfirmEnd(false)} className="rounded-lg bg-neutral-900 px-4 py-2 text-sm">Cancel</button></div></div>}
     </div>
   );
 }

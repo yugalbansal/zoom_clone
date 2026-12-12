@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { MicOff } from "lucide-react";
+import { Hand, MicOff } from "lucide-react";
 
 interface VideoTileProps {
   stream: MediaStream | null;
@@ -10,16 +10,24 @@ interface VideoTileProps {
   videoOff: boolean;
   isLocal?: boolean;
   fill?: boolean;
+  /** Screen shares are letterboxed instead of cropped. */
+  contain?: boolean;
+  speaking?: boolean;
+  handRaised?: boolean;
 }
 
-export default function VideoTile({ stream, name, muted, videoOff, isLocal, fill }: VideoTileProps) {
+export default function VideoTile({ stream, name, muted, videoOff, isLocal, fill, contain, speaking, handRaised }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
+  // The <video> element stays mounted even when the camera is off: it is
+  // also what plays the remote participant's audio. Unmounting it with the
+  // camera would silence people who only turned their video off.
   useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
-    }
-  }, [stream, videoOff]);
+    const element = videoRef.current;
+    if (!element) return;
+    if (element.srcObject !== stream) element.srcObject = stream;
+    if (stream) void element.play().catch(() => undefined);
+  }, [stream]);
 
   const initials = name
     .split(" ")
@@ -28,24 +36,24 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal, fill
     .join("")
     .toUpperCase();
 
-  const liveVideo = Boolean(stream && !videoOff);
+  const liveVideo = Boolean(stream && !videoOff && stream.getVideoTracks().length);
 
   return (
-    <div className={`relative flex w-full items-center justify-center overflow-hidden bg-zoom-room-stage ${liveVideo ? `${fill ? "h-full" : "aspect-video"} rounded-sm ring-1 ring-white/10` : "h-full min-h-[220px]"}`}>
-      {liveVideo && (
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted={isLocal}
-          className={`absolute inset-0 h-full w-full object-cover ${isLocal ? "-scale-x-100" : ""}`}
-        />
-      )}
+    <div className={`relative flex w-full items-center justify-center overflow-hidden bg-zoom-room-stage ${liveVideo ? `${fill ? "h-full" : "aspect-video"} rounded-sm` : "h-full min-h-[220px]"} ${speaking ? "ring-2 ring-[#23d959]" : liveVideo ? "ring-1 ring-white/10" : ""}`}>
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={isLocal}
+        aria-hidden={!liveVideo}
+        className={liveVideo ? `absolute inset-0 h-full w-full ${contain ? "object-contain" : "object-cover"} ${isLocal && !contain ? "-scale-x-100" : ""}` : "pointer-events-none absolute size-px opacity-0"}
+      />
       {!liveVideo && (
         <span className="grid size-24 place-items-center bg-zoom-room-avatar text-2xl font-medium text-white">
           {initials || "?"}
         </span>
       )}
+      {handRaised && <span className="absolute left-2 top-2 grid size-8 place-items-center rounded-full bg-amber-400 text-black" aria-label="Hand raised"><Hand size={16} /></span>}
       <span data-tile-name className="absolute bottom-1 left-1 flex items-center gap-1.5 bg-black/75 px-1.5 py-1 text-sm text-white">
         {muted && <MicOff className="h-3.5 w-3.5 text-red-400" />}
         {name}

@@ -89,19 +89,19 @@ export default function Navbar({ onSettings, onSchedule, onHost, compact = false
   return (
     <header className="sticky top-0 z-40 bg-white">
       {!compact && <nav aria-label="Support and sales" className="zoom-portal-utility hidden min-h-10 items-center justify-end gap-5 px-6 text-sm text-white md:flex">
-        <Link href="" className="inline-flex items-center gap-1.5"><Search size={18} aria-hidden /> Search</Link>
-        <Link href="">Support</Link><Link href="">0008000503335</Link>
-        <Link href="">Contact Sales</Link><Link href="">Request a Demo</Link>
+        <Link href="/dashboard" className="inline-flex items-center gap-1.5"><Search size={18} aria-hidden /> Search</Link>
+        <Link href="/support">Support</Link><Link href="tel:0008000503335">0008000503335</Link>
+        <Link href="https://zoom.us/contactsales">Contact Sales</Link><Link href="https://zoom.us/livedemo">Request a Demo</Link>
       </nav>}
       <div className="flex h-16 items-center gap-4 border-b border-zoom-border px-4 sm:px-6">
         <Link href="/" aria-label="Zoom home" className="shrink-0">
           <Image src="/zoom-reference/logo-zoom@2x.png" alt="Zoom" width={108} height={32} className="h-auto w-[86px] sm:w-[108px]" />
         </Link>
         {!compact && <nav aria-label="Products" className="zoom-portal-navigation ml-4 hidden items-center gap-9 text-base lg:flex">
-          <Link href="">Products</Link><Link href="">Solutions</Link><Link href="">Resources</Link><Link href="">Plans &amp; Pricing</Link>
+          <Link href="https://zoom.us/products">Products</Link><Link href="https://zoom.us/solutions">Solutions</Link><Link href="https://zoom.us/resources">Resources</Link><Link href="https://zoom.us/pricing">Plans &amp; Pricing</Link>
         </nav>}
         <div ref={menus} className="zoom-portal-navigation ml-auto flex items-center gap-3 text-sm font-semibold sm:gap-6 sm:text-base">
-          {compact && <Link href="" className="hidden sm:block">Support</Link>}
+          {compact && <Link href="/support" className="hidden sm:block">Support</Link>}
           {onSchedule ? <button type="button" onClick={() => { setOpen(null); onSchedule(); }} className="hidden sm:block">Schedule</button> : <Link href="/meeting/schedule" className="hidden sm:block">Schedule</Link>}
           <Link href="/join" className="hidden min-[360px]:block" onClick={() => setOpen(null)}>Join</Link>
           <div className="relative">
@@ -129,8 +129,8 @@ export default function Navbar({ onSettings, onSchedule, onHost, compact = false
               <div className="mx-2 border-b border-zoom-border py-2">
                 <Link href="/dashboard#profile" onClick={() => setOpen(null)} className={`${row} px-0`}><UserRound size={15} aria-hidden /> Profile</Link>
                 {onSettings ? <button type="button" onClick={() => { setOpen(null); onSettings(); }} className={`${row} px-0`}><Settings size={15} aria-hidden /> Settings</button> : <Link href="/dashboard?settings=1" onClick={() => setOpen(null)} className={`${row} px-0`}><Settings size={15} aria-hidden /> Settings</Link>}
-                <Link href="" className={`${row} px-0`}><CreditCard size={15} aria-hidden /> Plans and billing</Link>
-                <Link href="" className={`${row} px-0`}><BookOpen size={15} aria-hidden /> Help <ChevronRight size={15} className="ml-auto" aria-hidden /></Link>
+                <Link href="/profile" className={`${row} px-0`}><CreditCard size={15} aria-hidden /> Plans and billing</Link>
+                <Link href="/support" className={`${row} px-0`}><BookOpen size={15} aria-hidden /> Help <ChevronRight size={15} className="ml-auto" aria-hidden /></Link>
               </div>
               <div className="px-2 py-2">
                 <Link href="/login" onClick={() => setOpen(null)} className={`${row} px-0`}>Add account</Link>
@@ -139,9 +139,9 @@ export default function Navbar({ onSettings, onSchedule, onHost, compact = false
               </div>
               <div className="rounded-xl border border-blue-200 bg-slate-50 p-4">
                 <p className="font-semibold">Get more from Zoom</p><p className="mt-1 text-xs">Upgrade to Zoom Workplace Pro for unlimited meetings and more</p>
-                <Link href="" className="zoom-portal-blue mt-2 inline-block rounded-full px-3 py-1 text-xs text-white hover:brightness-95">Upgrade now</Link>
+                <Link href="/profile" className="zoom-portal-blue mt-2 inline-block rounded-full px-3 py-1 text-xs text-white hover:brightness-95">Upgrade now</Link>
               </div>
-              <Link href="" className="flex items-center justify-center gap-1 pb-2 pt-3 text-zoom-blue hover:underline"><Download size={14} aria-hidden /> Download the Zoom app</Link>
+              <Link href="/test" className="flex items-center justify-center gap-1 pb-2 pt-3 text-zoom-blue hover:underline"><Download size={14} aria-hidden /> Download the Zoom app</Link>
             </div>}
           </div>}
         </div>

@@ -81,13 +81,13 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
         </Link>
         <nav aria-label="Account" className="flex items-center gap-4 whitespace-nowrap sm:gap-6">
           <span><span className="hidden sm:inline">{isSignup ? "Already have an account? " : "New to Zoom? "}</span><Link href={isSignup ? "/login" : "/signup"} className="text-zoom-blue hover:underline">{isSignup ? "Sign In" : "Sign Up Free"}</Link></span>
-          <Link href="" className="text-zoom-blue hover:underline">Support</Link>
+          <Link href="/support" className="text-zoom-blue hover:underline">Support</Link>
           <details className="relative hidden text-zoom-blue sm:block">
             <summary className="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">English <ChevronDown size={14} aria-hidden /></summary>
             <div className="absolute right-0 top-full z-10 mt-2 grid min-w-36 gap-3 rounded-lg border border-zoom-border bg-white p-4 text-zoom-dark">
-              <Link href="" className="hover:underline">English</Link>
-              <Link href="" className="hover:underline">Español</Link>
-              <Link href="" className="hover:underline">Français</Link>
+              <Link href="/" className="hover:underline">English</Link>
+              <Link href="/" className="hover:underline">Español</Link>
+              <Link href="/" className="hover:underline">Français</Link>
             </div>
           </details>
         </nav>
@@ -106,7 +106,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
               </section>
             </div>
           ) : (
-            <Link href="" aria-label="Watch Zoomtopia on demand" className="absolute right-[-78px] top-1/2 z-10 w-[430px] max-w-[calc(100%+46px)] -translate-y-1/2">
+            <Link href="https://www.zoom.com/en/events/zoomtopia/" aria-label="Watch Zoomtopia on demand" className="absolute right-[-78px] top-1/2 z-10 w-[430px] max-w-[calc(100%+46px)] -translate-y-1/2">
               <Image src="/zoom-reference/auth/signin-promo.png" alt="Watch the Zoomtopia 2026 product announcements on demand" width={1006} height={708} className="h-auto w-full" priority />
             </Link>
           )}
@@ -164,7 +164,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
           )}
           {!birthStep && (
             <div className="mt-10 w-full max-w-[360px] text-center text-sm leading-snug text-zoom-grey">
-              {!isSignup && <><Link href="" className="text-zoom-blue hover:underline">Forgot email?</Link><nav aria-label="Help and legal" className="mb-4 mt-8 flex flex-wrap justify-center gap-4 text-zoom-blue"><Link href="">Help</Link><Link href={terms}>Terms</Link><Link href={privacy}>Privacy</Link></nav></>}
+              {!isSignup && <><Link href="/support#account" className="text-zoom-blue hover:underline">Forgot email?</Link><nav aria-label="Help and legal" className="mb-4 mt-8 flex flex-wrap justify-center gap-4 text-zoom-blue"><Link href="/support">Help</Link><Link href={terms}>Terms</Link><Link href={privacy}>Privacy</Link></nav></>}
               <p>Assessment project · <Link href="/dashboard" className="text-zoom-blue hover:underline">Open demo</Link></p>
             </div>
           )}

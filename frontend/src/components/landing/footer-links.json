@@ -4,7 +4,7 @@
     "links": [
       {
         "label": "Zoom Workplace",
-        "href": ""
+        "href": "/wc/home"
       },
       {
         "label": "Meetings",
@@ -20,7 +20,7 @@
       },
       {
         "label": "Chat",
-        "href": ""
+        "href": "/chat"
       },
       {
         "label": "Spaces",
@@ -28,11 +28,11 @@
       },
       {
         "label": "Whiteboard",
-        "href": ""
+        "href": "/wc/home"
       },
       {
         "label": "Scheduler",
-        "href": ""
+        "href": "/scheduler"
       },
       {
         "label": "Contact Center",
@@ -138,7 +138,7 @@
     "links": [
       {
         "label": "Zoom Workplace App",
-        "href": ""
+        "href": "/wc/home"
       },
       {
         "label": "Zoom Rooms App",
@@ -208,19 +208,19 @@
     "links": [
       {
         "label": "Test Zoom",
-        "href": ""
+        "href": "/test"
       },
       {
         "label": "Account",
-        "href": ""
+        "href": "/profile"
       },
       {
         "label": "Support Center",
-        "href": ""
+        "href": "/support"
       },
       {
         "label": "Learning Center",
-        "href": ""
+        "href": "/support"
       },
       {
         "label": "Zoom Community",
@@ -228,19 +228,19 @@
       },
       {
         "label": "Technical Content Library",
-        "href": ""
+        "href": "/support"
       },
       {
         "label": "Feedback",
-        "href": ""
+        "href": "/support"
       },
       {
         "label": "Contact Us",
-        "href": ""
+        "href": "/support"
       },
       {
         "label": "Accessibility",
-        "href": ""
+        "href": "/support#accessibility"
       },
       {
         "label": "Developer Support",
@@ -248,7 +248,7 @@
       },
       {
         "label": "Privacy, Security, Legal Policies, and Modern Slavery Act Transparency Statement",
-        "href": ""
+        "href": "/support#privacy"
       }
     ]
   }

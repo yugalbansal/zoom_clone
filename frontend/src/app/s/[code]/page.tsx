@@ -26,7 +26,7 @@ export default function MeetingLaunchPage() {
         <Link href="/dashboard" aria-label="Zoom home">
           <Image src="/zoom-reference/logo-zoom@2x.png" alt="Zoom" width={110} height={32} className="h-auto w-[88px] sm:w-[110px]" priority />
         </Link>
-        <nav className="flex items-center gap-6 text-xs text-zoom-blue"><Link href="">Support</Link><button type="button" className="flex items-center gap-1">English <span aria-hidden>⌄</span></button></nav>
+        <nav className="flex items-center gap-6 text-xs text-zoom-blue"><Link href="/support">Support</Link><button type="button" className="flex items-center gap-1">English <span aria-hidden>⌄</span></button></nav>
       </header>
 
       <main className="flex flex-1 flex-col items-center px-4 pt-[96px] text-center sm:pt-[100px]">
@@ -40,7 +40,7 @@ export default function MeetingLaunchPage() {
           </button>
           {message && <div role="status" className="rounded-lg bg-blue-50 p-3 text-left text-sm text-zoom-room-avatar-muted">{message}<button type="button" onClick={joinInBrowser} className="ml-1 font-semibold text-zoom-blue underline">Join from browser</button></div>}
           <p className="text-sm">Don’t have the Zoom Workplace app installed? <button type="button" onClick={() => setMessage("This assessment runs in your browser. Choose ‘Join from browser’ to continue.")} className="text-zoom-blue">Download Now</button></p>
-          <p className="pt-1 text-sm">By joining a meeting, you agree to our <Link href="" className="text-zoom-blue">Terms of Service</Link> and <Link href="" className="text-zoom-blue">Privacy Statement</Link></p>
+          <p className="pt-1 text-sm">By joining a meeting, you agree to our <Link href="/support#privacy" className="text-zoom-blue">Terms of Service</Link> and <Link href="/support#privacy" className="text-zoom-blue">Privacy Statement</Link></p>
         </div>
       </main>
 

@@ -63,7 +63,7 @@ function JoinForm() {
       {user && !user.is_demo ? <Navbar compact /> : <header className="flex h-16 items-center justify-between gap-3 border-b border-[#ededf2] px-4 sm:pl-11 sm:pr-6">
         <Link href="/" aria-label="Zoom home"><Image src="/zoom-reference/logo-zoom@2x.png" alt="Zoom" width={110} height={32} className="h-auto w-20 sm:w-[110px]" priority /></Link>
         <nav aria-label="Account" className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold sm:text-base">
-          <Link href="" className="rounded-full border border-zoom-blue px-3 py-2 text-zoom-blue sm:px-5">Support</Link>
+          <Link href="/support" className="rounded-full border border-zoom-blue px-3 py-2 text-zoom-blue sm:px-5">Support</Link>
           <Link href="/signup" className="rounded-full bg-zoom-blue px-3 py-2 text-white sm:px-5">Sign Up Free</Link>
         </nav>
       </header>}
@@ -98,9 +98,9 @@ function JoinForm() {
           </button>
           {meeting && <button type="button" onClick={() => { setMeeting(null); setError(""); }} className="self-center text-zoom-blue hover:underline">Use a different meeting ID</button>}
         </form>
-        {!meeting && <p className="mt-[70px] text-center text-[15px]"><Link href="" className="text-zoom-blue hover:underline">Join a meeting from an H.323/SIP room system</Link></p>}
+        {!meeting && <p className="mt-[70px] text-center text-[15px]"><Link href="/support" className="text-zoom-blue hover:underline">Join a meeting from an H.323/SIP room system</Link></p>}
       </main>
-      <footer className="px-4 pb-9 text-center text-sm text-zoom-grey">Zoom interface reproduction for an assessment <Link href="" className="ml-2 hover:underline">Privacy &amp; Legal Policies</Link></footer>
+      <footer className="px-4 pb-9 text-center text-sm text-zoom-grey">Zoom interface reproduction for an assessment <Link href="/support#privacy" className="ml-2 hover:underline">Privacy &amp; Legal Policies</Link></footer>
     </div>
   );
 }

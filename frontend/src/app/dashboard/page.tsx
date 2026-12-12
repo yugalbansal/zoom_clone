@@ -102,15 +102,15 @@ export default function DashboardPage() {
                   <span className="grid size-20 shrink-0 place-items-center rounded-2xl bg-blue-100 text-2xl font-semibold text-blue-800" aria-hidden>{initials ?? "–"}</span>
                   <div className="min-w-0"><h1 className="break-words text-2xl font-bold">{user?.name ?? "Workspace"}</h1><p className="text-sm text-zoom-grey">{user ? <>Plan: <span className="font-medium text-zoom-dark">Workplace Basic</span></> : "Waiting for connection"}</p></div>
                 </div>
-                <Link href="" className="zoom-portal-soft mt-6 block rounded-xl px-3 py-1.5 text-center text-sm text-zoom-blue">Manage Plan</Link>
-                <Link href="" className="mt-4 block text-center text-sm text-zoom-blue">View Plan Details</Link>
+                <Link href="/profile" className="zoom-portal-soft mt-6 block rounded-xl px-3 py-1.5 text-center text-sm text-zoom-blue">Manage Plan</Link>
+                <Link href="/profile" className="mt-4 block text-center text-sm text-zoom-blue">View Plan Details</Link>
               </section>
               <section className="zoom-portal-card px-4 pb-16 pt-12 sm:pt-[72px]">
                 <p className="font-semibold text-zoom-blue">Workplace Pro</p>
                 <h2 className="mb-4 mt-2 text-2xl font-bold">Upgrade and save!</h2>
                 <Image src="/zoom-reference/meetings.jpg" width={214} height={214} alt="Zoom video meeting gallery" className="mx-auto size-[214px] rounded-[20px] object-cover object-center" />
                 <p className="my-4 text-sm text-zoom-grey">Explore annual plans for Zoom Workplace Pro.</p>
-                <Link href="" className="zoom-portal-blue block rounded-xl px-3 py-2 text-center text-sm text-white">Upgrade today</Link>
+                <Link href="/profile" className="zoom-portal-blue block rounded-xl px-3 py-2 text-center text-sm text-white">Upgrade today</Link>
               </section>
               <section id="recent" className="zoom-portal-card scroll-mt-28 p-6">
                 <h2 className="border-b border-zoom-border pb-4 text-2xl font-bold">Recent activity</h2>
@@ -138,7 +138,7 @@ export default function DashboardPage() {
               <section id="upcoming" className="zoom-portal-card scroll-mt-28 p-5 sm:p-6">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="text-2xl font-bold">Meetings</h2><Link href="#recent" className="text-sm text-zoom-blue">Visit Meetings</Link></div>
                 {!user ? <p className="text-sm text-zoom-grey">Connect to view your meetings.</p> : loadingMeetings ? <p role="status" className="text-sm text-zoom-grey">Loading meetings…</p> : upcoming.length ? <div className="divide-y divide-zoom-border">{upcoming.map(meeting => <MeetingCard key={meeting.id} meeting={meeting} compact showStart />)}</div> : <p className="zoom-portal-soft rounded-lg p-2 font-semibold">No Upcoming Meetings</p>}
-                <div className="mt-4 text-center"><Link href="" className="zoom-portal-soft inline-block rounded-xl px-3 py-1.5 text-sm text-zoom-blue">Test Audio and Video</Link></div>
+                <div className="mt-4 text-center"><Link href="/test" className="zoom-portal-soft inline-block rounded-xl px-3 py-1.5 text-sm text-zoom-blue">Test Audio and Video</Link></div>
               </section>
             </div>
           </div>
