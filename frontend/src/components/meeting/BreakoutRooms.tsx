@@ -29,13 +29,19 @@ export default function BreakoutRooms({ isHost, participants, rooms, selfGroup, 
   const [message, setMessage] = useState("");
   const open = rooms.length > 0;
 
-  // Default to an even automatic split whenever the room count changes.
+  // Seed an even split for newcomers only; manual assignments the
+  // host already made survive people joining or leaving.
   useEffect(() => {
     if (open) return;
-    setAssignments(Object.fromEntries(others.map((participant, index) => [participant.peerId, (index % count) + 1])));
-    // Re-split only when the number of rooms or people changes.
+    setAssignments(current => {
+      const next: Record<string, number> = {};
+      others.forEach((participant, index) => {
+        next[participant.peerId] = current[participant.peerId] ?? (index % count) + 1;
+      });
+      return next;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [count, others.length, open]);
+  }, [count, others.map(participant => participant.peerId).join(","), open]);
 
   function shuffle() {
     const shuffled = [...others].sort(() => Math.random() - 0.5);

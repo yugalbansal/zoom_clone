@@ -72,12 +72,22 @@
   @apply relative shrink-0;
 }
 
-/* Notices sit just under the top bar, over the stage. */
+/* Notices stack in flow under the top bar instead of overlapping
+   each other at one absolute position. */
 .conference > :is(p, div):has(> button):not(.stage) {
-  position: absolute;
-  inset-inline: 0;
+  position: relative;
   z-index: 9;
-  top: 52px;
+}
+
+/* Idle: hide the chrome until the pointer or keyboard returns. */
+.conference[data-idle="true"] > header,
+.conference[data-idle="true"] > footer {
+  opacity: 0;
+  pointer-events: none;
+}
+.conference > header,
+.conference > footer {
+  transition: opacity 200ms ease;
 }
 
 .conference [data-room-popover] { max-height: calc(100% - 60px); overflow: auto; }

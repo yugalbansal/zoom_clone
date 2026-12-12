@@ -35,18 +35,7 @@ interface HostToolsProps {
  */
 export default function HostTools({ open, onClose, onMuteAll, waitingRoom, locked, chatEnabled, permissions, onToggleWaitingRoom, onToggleLocked, onToggleChat, onPermissions, onBreakoutRooms }: HostToolsProps) {
   const [page, setPage] = useState("Host tools");
-  const [values, setValues] = useState<Record<string, boolean>>({});
-  const [selections, setSelections] = useState<Record<string, string>>({});
   if (!open) return null;
-
-  function local(label: string, initial = true) {
-    const checked = values[label] ?? initial;
-    return toggle(label, checked, enabled => setValues(current => ({ ...current, [label]: enabled })));
-  }
-  function choose(label: string, options: string[], group = "") {
-    const key = group + label;
-    return <label className="my-3 block">{label}<select aria-label={label || group} value={selections[key] ?? options[0]} onChange={event => setSelections(current => ({ ...current, [key]: event.target.value }))} className="mt-2 block h-8 w-full rounded-lg border border-gray-600 bg-zoom-room-panel px-2">{options.map(option => <option key={option}>{option}</option>)}</select></label>;
-  }
 
   function toggle(label: string, checked: boolean, onChange: (enabled: boolean) => void, icon?: React.ReactNode, hint?: string) {
     return <button key={label} type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)} className="flex min-h-[37px] w-full items-center gap-2 py-2 text-left">
@@ -60,7 +49,17 @@ export default function HostTools({ open, onClose, onMuteAll, waitingRoom, locke
     return <button key={label} type="button" onClick={() => setPage(label)} className="flex min-h-10 w-full items-center gap-2 text-left">{icon}{label}<ChevronRight size={16} className="ml-auto text-zoom-room-copy-muted"/></button>;
   }
   function turnAllOff() {
-    onPermissions({ unmute_self: false, start_video: false, rename_self: false });
+    onPermissions({
+      unmute_self: false,
+      start_video: false,
+      rename_self: false,
+      share_screen: false,
+      whiteboard: false,
+      captions: false,
+      notes: false,
+      ai_summary: false,
+      ai_questions: false,
+    });
     if (chatEnabled) onToggleChat(false);
   }
 
@@ -90,14 +89,18 @@ export default function HostTools({ open, onClose, onMuteAll, waitingRoom, locke
           <option value="multiple">Multiple participants can share simultaneously</option>
         </select>
       </label>
-      {choose("Who can override sharing", ["Host Only", "All Participants"], "screen")}
+      <p className="my-3 text-xs leading-5 text-zoom-room-copy-muted">Only the host can override someone who is sharing; participants are asked to wait.</p>
       <p className="mt-3 border-t border-zoom-room-divider py-3 text-zoom-room-copy-muted">Whiteboards</p>
       {permission("Draw on shared whiteboards", "whiteboard")}
-      {choose("Who can override sharing", ["Host Only", "All Participants"], "whiteboard")}
-      {choose("Who can initiate new whiteboard", ["All Participants", "Host Only"])}
+      <label className="my-3 block">Who can initiate new whiteboard
+        <select aria-label="Who can initiate new whiteboard" value={permissions.share_screen ? "all" : "host"} onChange={event => onPermissions({ share_screen: event.target.value === "all" })} className="mt-2 block h-8 w-full rounded-lg border border-gray-600 bg-zoom-room-panel px-2">
+          <option value="all">All Participants</option>
+          <option value="host">Host Only</option>
+        </select>
+      </label>
     </>}
-    {page === "My Notes" && <><p className="py-2 text-zoom-room-copy-muted">Participant permissions</p>{permission("Transcribe meetings with My Notes", "notes")}{choose("", ["All participants", "Only participants in your organization"], "Transcription audience")}{local("Allow participants to request transcribing the meeting with My Notes")}</>}
-    {page === "Captions" && <><p className="py-2 text-zoom-room-copy-muted">Participant permissions</p>{permission("Closed captions", "captions")}{local("Manual captions", false)}</>}
+    {page === "My Notes" && <><p className="py-2 text-zoom-room-copy-muted">Participant permissions</p>{permission("Transcribe meetings with My Notes", "notes")}<p className="my-3 text-xs leading-5 text-zoom-room-copy-muted">Notes are personal to each participant and saved to their account. The server enforces this switch.</p></>}
+    {page === "Captions" && <><p className="py-2 text-zoom-room-copy-muted">Participant permissions</p>{permission("Closed captions", "captions")}<p className="my-3 text-xs leading-5 text-zoom-room-copy-muted">Captions use each speaker&rsquo;s browser speech recognition (Chrome processes audio with Google). Manual captions are not available in this clone.</p></>}
     {page === "Zoom AI" && <>{permission("Meeting questions", "ai_questions")}{permission("Meeting summary", "ai_summary")}</>}
     {page === "Advanced" && <div className="space-y-1">
       <button type="button" className="block w-full py-3 text-left" onClick={onMuteAll}>Mute all participants</button>

@@ -15,7 +15,7 @@ interface InviteDialogProps {
 /** Zoom's in-meeting "Invite" dialog: copy the link or the full invitation. */
 export default function InviteDialog({ meeting, title, onClose, onCopied }: InviteDialogProps) {
   const [error, setError] = useState("");
-  const link = inviteLink(meeting.meeting_code, meeting.invite_pwd);
+  const link = inviteLink(meeting.meeting_code, meeting.is_host ? meeting.invite_pwd : "");
 
   async function copy(text: string, message: string) {
     try {
@@ -36,7 +36,8 @@ export default function InviteDialog({ meeting, title, onClose, onCopied }: Invi
         </header>
         <dl className="mb-5 grid grid-cols-[110px_minmax(0,1fr)] gap-y-2 text-sm">
           <dt className="text-white/65">Meeting ID</dt><dd>{meeting.formatted_code}</dd>
-          {meeting.passcode && <><dt className="text-white/65">Passcode</dt><dd>{meeting.passcode}</dd></>}
+          {meeting.is_host && meeting.passcode && <><dt className="text-white/65">Passcode</dt><dd>{meeting.passcode}</dd></>}
+          {!meeting.is_host && meeting.has_passcode && <><dt className="text-white/65">Passcode</dt><dd>Ask the host for the passcode</dd></>}
           <dt className="text-white/65">Invite Link</dt>
           <dd><input readOnly value={link} onFocus={event => event.target.select()} aria-label="Invite link" className="w-full truncate rounded-md border border-white/20 bg-transparent px-2 py-1 text-[#5ca4ff]" /></dd>
         </dl>

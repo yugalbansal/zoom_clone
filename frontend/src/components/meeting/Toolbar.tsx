@@ -55,10 +55,10 @@ export default function Toolbar(props: ToolbarProps) {
       <div className="flex min-w-0 items-center justify-center room-toolbar-center">
         <Control label="Participants" count={props.participantCount} badge={props.waitingCount ?? 0} icon={Users} onClick={props.onToggleParticipants} trailing />
         <Control label="Chat" icon={MessageSquare} onClick={props.onToggleChat} trailing />
-        <Control label={props.handRaised ? "Lower hand" : "React"} icon={props.isHost ? Heart : (props.handRaised ? Hand : Heart)} onClick={props.handRaised ? props.onRaiseHand : props.onReactions} active={props.handRaised} />
+        <Control label="React" icon={Heart} onClick={props.onReactions} />
         <Control label={props.sharing ? "Stop Share" : "Share"} icon={MonitorUp} onClick={props.onToggleShare} active={props.sharing} trailing />
         {props.isHost && <Control label="Host tools" icon={Shield} onClick={props.onHostTools} />}
-        {!props.isHost && <Control label={props.handRaised ? "Lower hand" : "Raise hand"} icon={Hand} onClick={props.onRaiseHand} active={props.handRaised} />}
+        <Control label={props.handRaised ? "Lower hand" : "Raise hand"} icon={Hand} onClick={props.onRaiseHand} active={props.handRaised} />
         <Control label="More" icon={CircleEllipsis} onClick={props.onMore} />
       </div>
       <div className="flex items-center justify-end">

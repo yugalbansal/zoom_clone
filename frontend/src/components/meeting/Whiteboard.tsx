@@ -87,7 +87,13 @@ export default function Whiteboard({ strokes, canDraw, canClear, onStroke, onCle
     drawingRef.current = tool === "eraser"
       ? { color: "#000000", width: 24, points: [point(event)], erase: true }
       : { color, width: 4, points: [point(event)] };
-    redraw();
+    const canvas = canvasRef.current;
+    const wrapper = wrapperRef.current;
+    const context = canvas?.getContext("2d");
+    if (canvas && wrapper && context) {
+      const { width, height } = wrapper.getBoundingClientRect();
+      drawStroke(context, drawingRef.current, width, height);
+    }
   }
 
   function move(event: React.PointerEvent<HTMLCanvasElement>) {
@@ -99,7 +105,15 @@ export default function Whiteboard({ strokes, canDraw, canClear, onStroke, onCle
     if (Math.abs(next[0] - last[0]) + Math.abs(next[1] - last[1]) < 0.002) return;
     if (stroke.points.length >= 2000) return;
     stroke.points.push(next);
-    redraw();
+    // Draw only the new segment; repainting every stroke on each
+    // pointer move makes long boards quadratic.
+    const canvas = canvasRef.current;
+    const wrapper = wrapperRef.current;
+    const context = canvas?.getContext("2d");
+    if (canvas && wrapper && context) {
+      const { width, height } = wrapper.getBoundingClientRect();
+      drawStroke(context, { ...stroke, points: [last, next] }, width, height);
+    }
   }
 
   function end() {

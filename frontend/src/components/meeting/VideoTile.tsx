@@ -33,7 +33,7 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal, fill
     if (stream) void element.play().catch(() => undefined);
   }, [stream]);
 
-  const initials = name
+  const initials = name.replace(/ is sharing$/i, "")
     .split(" ")
     .map((part) => part[0])
     .slice(0, 2)

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { UserPlus, Captions, Grid2X2, Presentation, VideoOff, Users, Heart, Hand, MonitorUp, Shield, MessageSquare, Info, LayoutGrid, NotebookPen, Settings, ShieldCheck, Sparkles, X } from "lucide-react";
@@ -116,6 +116,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const [captionsOn, setCaptionsOn] = useState(false);
   const [captionLines, setCaptionLines] = useState<CaptionLine[]>([]);
   const [transcript, setTranscript] = useState<string[]>([]);
+  const summaryLines = useMemo(() => [...transcript, ...messages.map(message => `${message.sender}: ${message.text}`)], [transcript, messages]);
+  const summary = useMemo(() => summarise(summaryLines), [summaryLines]);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [stopIncoming, setStopIncoming] = useState(false);
@@ -221,15 +223,30 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     onAskStartVideo: useCallback((fromName: string) => setNotice(`${fromName} is asking you to start your video.`), []),
     onRenamed: useCallback((name: string) => setDisplayName(name), []),
     onBreakoutMessage: useCallback((fromName: string, text: string) => setNotice(`Message from ${fromName}: ${text}`), []),
-    onBreakoutMoved: useCallback((_group: number, roomName: string) => { setNotice(`You joined ${roomName}.`); setCaptionLines([]); }, []),
+    onBreakoutMoved: useCallback((_group: number, roomName: string) => { setNotice(`You joined ${roomName}.`); setCaptionLines([]); setMessages([]); }, []),
+    onPasscodeRotated: useCallback((passcode: string, numericPasscode: string, invitePwd: string) => {
+      setMeeting(current => current ? { ...current, passcode, numeric_passcode: numericPasscode, invite_pwd: invitePwd, has_passcode: true } : current);
+      setNotice("The meeting passcode was changed because a participant was removed. Share the new invite from Meeting information.");
+    }, []),
   });
+
+  // A reconnect issues a fresh peer id with hand down on the server;
+  // mirror that locally so the toolbar cannot desync.
+  useEffect(() => { setHandRaised(false); }, [room.selfPeerId]);
 
   useEffect(() => {
     if (!joining) return;
     const ready = meeting !== null && room.connected;
-    // Never trap someone on the spinner if the socket is slow to come up.
-    const wait = ready ? Math.max(0, 900 - (Date.now() - joinStartedAt.current)) : 15000;
-    const timer = setTimeout(() => setJoining(false), wait);
+    if (ready) {
+      const timer = setTimeout(() => setJoining(false), Math.max(0, 900 - (Date.now() - joinStartedAt.current)));
+      return () => clearTimeout(timer);
+    }
+    // Not ready after 15s: show an error with a retry instead of
+    // dropping the user into a room UI that never connected.
+    const timer = setTimeout(() => {
+      setJoining(false);
+      setError("Could not connect to the meeting. Check your connection and try again.");
+    }, 15000);
     return () => clearTimeout(timer);
   }, [joining, meeting, room.connected]);
 
@@ -272,7 +289,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   useEffect(() => {
     if (loading) return;
     if (!user) {
-      setError("Could not connect to the meeting server.");
+      // Signed out: the join page handles sign-in/guest entry properly.
+      router.replace(`/join?code=${code}`);
       return;
     }
     const savedEntry = sessionStorage.getItem(`meeting-entry:${code}`);
@@ -280,7 +298,14 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       router.replace(`/join?code=${code}`);
       return;
     }
-    entryRef.current = JSON.parse(savedEntry) as Entry;
+    try {
+      entryRef.current = JSON.parse(savedEntry) as Entry;
+    } catch {
+      // Corrupted entry storage must not crash the room.
+      sessionStorage.removeItem(`meeting-entry:${code}`);
+      router.replace(`/join?code=${code}`);
+      return;
+    }
     const name = entryRef.current.name || user.name;
     setMuted(Boolean(entryRef.current.muted));
     setVideoOff(Boolean(entryRef.current.videoOff));
@@ -361,6 +386,10 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     if (muted && !streamRef.current?.getAudioTracks().length) {
       try {
         const microphone = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (roomClosed.current) {
+          microphone.getTracks().forEach(track => track.stop());
+          return;
+        }
         const stream = new MediaStream([...(streamRef.current?.getVideoTracks() ?? []), ...microphone.getAudioTracks()]);
         streamRef.current = stream;
         setLocalStream(stream);
@@ -451,6 +480,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
 
   async function leave() {
     roomClosed.current = true;
+    // The entry (name/passcode) must not linger for a later visit.
+    sessionStorage.removeItem(`meeting-entry:${code}`);
     try {
       await api.leaveMeeting(code);
     } catch {
@@ -465,6 +496,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     setEnding(true);
     try {
       await api.endMeeting(code);
+      sessionStorage.removeItem(`meeting-entry:${code}`);
       roomClosed.current = true;
       streamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -492,9 +524,14 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     return (
       <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-zoom-dark px-4 text-center text-white">
         <h1 className="text-xl font-semibold">{error}</h1>
-        <Link href="/dashboard" className="rounded-lg bg-zoom-blue px-5 py-2.5 font-semibold hover:bg-blue-700">
-          Back to dashboard
-        </Link>
+        <div className="flex gap-3">
+          <button type="button" onClick={() => window.location.reload()} className="rounded-lg bg-zoom-blue px-5 py-2.5 font-semibold hover:bg-blue-700">
+            Try again
+          </button>
+          <Link href="/dashboard" className="rounded-lg bg-white/10 px-5 py-2.5 font-semibold hover:bg-white/20">
+            Back to dashboard
+          </Link>
+        </div>
       </main>
     );
   }
@@ -521,10 +558,14 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const meetingTitle = meeting?.type === "instant" ? `${meeting.host_name}'s Zoom Meeting` : meeting?.title ?? "Meeting";
 
   // Media tiles: only people in the same session or breakout room.
-  const roomPeers = room.peers
-    .filter(peer => peer.group === room.selfGroup)
+  const groupPeers = room.peers.filter(peer => peer.group === room.selfGroup);
+  const roomPeers = groupPeers
     .filter(peer => !hideNonVideo || !peer.videoOff || peer.sharing)
-    .sort((a, b) => galleryOrder === "Display name" ? a.displayName.localeCompare(b.displayName) : 0);
+    .sort((a, b) => galleryOrder === "Display name" ? a.displayName.localeCompare(b.displayName) : galleryOrder === "Host first" ? Number(b.owner) - Number(a.owner) || Number(b.role === "host") - Number(a.role === "host") : 0);
+  // Peers hidden by "Hide non-video participants" keep a mounted (but
+  // invisible) tile: their <video> element is also their audio output,
+  // so unmounting it would silence them.
+  const hiddenAudioPeers = groupPeers.filter(peer => hideNonVideo && peer.videoOff && !peer.sharing);
   const selfTileId = room.selfPeerId ?? "self";
   const selfTile = (fill: boolean) => sharing && screenStream
     ? <VideoTile key={selfTileId} stream={screenStream} name={`${displayName || "You"} is sharing`} muted={muted} videoOff={false} contain fill={fill} reaction={reactions[selfTileId]} />
@@ -571,9 +612,13 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   }
   let stage: React.ReactNode;
   if (whiteboardOpen) {
-    stage = <div className="flex h-full w-full gap-2 p-2"><div className="min-w-0 flex-1"><Whiteboard strokes={strokes} canDraw={isHost || whiteboardMine || permissions.whiteboard} canClear={isHost || whiteboardMine} onStroke={stroke => { setStrokes(current => [...current, stroke]); room.sendStroke(stroke); }} onClear={() => { setStrokes([]); room.clearWhiteboard(); }} onClose={closeWhiteboard} /></div><div className="hidden w-48 shrink-0 flex-col gap-2 overflow-y-auto lg:flex">{!hideSelf && <div className="h-28 shrink-0">{selfTile(true)}</div>}{roomPeers.map(peer => <div key={peer.peerId} className="h-28 shrink-0">{peerTile(peer, true)}</div>)}</div></div>;
+    stage = <div className="flex h-full w-full gap-2 p-2"><div className="min-w-0 flex-1"><Whiteboard strokes={strokes} canDraw={isHost || permissions.whiteboard} canClear={isHost || (whiteboardMine && permissions.whiteboard)} onStroke={stroke => { setStrokes(current => [...current, stroke]); room.sendStroke(stroke); }} onClear={() => { setStrokes([]); room.clearWhiteboard(); }} onClose={closeWhiteboard} /></div><div className="hidden w-48 shrink-0 flex-col gap-2 overflow-y-auto lg:flex">{!hideSelf && <div className="h-28 shrink-0">{selfTile(true)}</div>}{roomPeers.map(peer => <div key={peer.peerId} className="h-28 shrink-0">{peerTile(peer, true)}</div>)}</div></div>;
   } else if (roomPeers.length === 0) {
     stage = <div className="grid aspect-video h-full max-h-full w-full max-w-[177.778dvh] grid-cols-1 grid-rows-1">{hideSelf ? <p className="self-center text-center text-white/60">Self view is hidden</p> : selfTile(true)}</div>;
+  } else if (layout === "Multi-speaker View" && featured) {
+    const speakers = [featured, ...roomPeers.filter(peer => peer.peerId !== featured.peerId)].slice(0, 4);
+    const rest = roomPeers.filter(peer => !speakers.some(speaker => speaker.peerId === peer.peerId));
+    stage = <div className="flex h-full w-full flex-col gap-2 p-2"><div className="grid min-h-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2">{speakers.map(peer => <div key={peer.peerId} className="min-h-0">{peerTile(peer, true)}</div>)}</div>{(rest.length > 0 || !hideSelf) && <div className="flex h-24 shrink-0 gap-2 overflow-x-auto sm:h-28">{!hideSelf && <div className="aspect-video h-full shrink-0">{selfTile(true)}</div>}{rest.map(peer => <div key={peer.peerId} className="aspect-video h-full shrink-0">{peerTile(peer, true)}</div>)}</div>}</div>;
   } else if (layout === "Speaker View" && featured) {
     const strip = roomPeers.filter(peer => peer.peerId !== featured.peerId);
     stage = <div className="flex h-full w-full flex-col gap-2 p-2"><div className="min-h-0 flex-1">{peerTile(featured, true)}</div><div className="flex h-24 shrink-0 gap-2 overflow-x-auto sm:h-28">{!hideSelf && <div className="aspect-video h-full shrink-0">{selfTile(true)}</div>}{strip.map(peer => <div key={peer.peerId} className="aspect-video h-full shrink-0">{peerTile(peer, true)}</div>)}</div></div>;
@@ -634,17 +679,16 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     },
   ];
 
-  const summaryLines = [...transcript, ...messages.map(message => `${message.sender}: ${message.text}`)];
-  const summary = summarise(summaryLines);
   const showSummary = aiSummary && (isHost || permissions.ai_summary);
   const showQuestions = aiQuestions && (isHost || permissions.ai_questions);
   const aiSummaryView = (
     <div className="max-h-[50vh] space-y-3 overflow-y-auto text-sm">
       {captions.error && <p className="text-amber-200">{captions.error}</p>}
+      <p className="text-xs text-white/45">Captions use your browser speech recognition; in Chrome the audio is processed by Google. The summary is built locally from captions and chat.</p>
       {summaryLines.length === 0 ? <p className="text-white/60">Listening… The summary builds from live captions and chat as the meeting goes on.</p> : <>
-        {showSummary && <section><h3 className="mb-1 font-semibold">Summary</h3>{summary.keyPoints.length ? <ul className="list-disc space-y-1 pl-5 text-white/80">{summary.keyPoints.map(point => <li key={point}>{point}</li>)}</ul> : <p className="text-white/60">Not enough discussion yet.</p>}</section>}
-        {showSummary && summary.actionItems.length > 0 && <section><h3 className="mb-1 font-semibold">Next steps</h3><ul className="list-disc space-y-1 pl-5 text-white/80">{summary.actionItems.map(item => <li key={item}>{item}</li>)}</ul></section>}
-        {showQuestions && <section><h3 className="mb-1 font-semibold">Questions asked</h3>{summary.questions.length ? <ul className="list-disc space-y-1 pl-5 text-white/80">{summary.questions.map(question => <li key={question}>{question}</li>)}</ul> : <p className="text-white/60">No questions yet.</p>}</section>}
+        {showSummary && <section><h3 className="mb-1 font-semibold">Summary</h3>{summary.keyPoints.length ? <ul className="list-disc space-y-1 pl-5 text-white/80">{summary.keyPoints.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}</ul> : <p className="text-white/60">Not enough discussion yet.</p>}</section>}
+        {showSummary && summary.actionItems.length > 0 && <section><h3 className="mb-1 font-semibold">Next steps</h3><ul className="list-disc space-y-1 pl-5 text-white/80">{summary.actionItems.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></section>}
+        {showQuestions && <section><h3 className="mb-1 font-semibold">Questions asked</h3>{summary.questions.length ? <ul className="list-disc space-y-1 pl-5 text-white/80">{summary.questions.map((question, index) => <li key={`${index}-${question}`}>{question}</li>)}</ul> : <p className="text-white/60">No questions yet.</p>}</section>}
         {!showSummary && !showQuestions && <p className="text-white/60">Turn on Meeting summary or Meeting questions above.</p>}
         <p className="text-xs text-white/45">Based on {summary.wordCount} words of captions and chat.</p>
       </>}
@@ -670,11 +714,11 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       </header>
 
       {quickPanel && <aside data-room-popover={quickPanel} className={`${quickPanel === "more" ? styles.more : ""} absolute ${quickPanel === "info" ? "left-1.5 w-[min(400px,calc(100vw-12px))]" : "right-3"} z-30 w-[min(360px,calc(100vw-24px))] rounded-lg border border-zoom-room-divider bg-zoom-room-panel p-4 shadow-2xl ${quickPanel === "more" ? "bottom-[62px]" : "top-[54px]"}`}>
-        <div className={["more", "client", "view", "info"].includes(quickPanel) ? "sr-only focus-within:not-sr-only" : "mb-3 flex items-center justify-between"}><h2 className="font-semibold">{quickPanel === "info" ? "Meeting information" : quickPanel === "security" ? "Enhanced encryption is on" : quickPanel === "notes" ? "My Notes" : quickPanel === "ai" ? "Start Zoom AI" : quickPanel === "reactions" ? "Reactions" : quickPanel === "view" ? "View" : "More"}</h2><button type="button" aria-label="Close" onClick={() => setQuickPanel(null)} className="rounded p-1 text-white/70 hover:bg-white/10"><X className="h-4 w-4" /></button></div>
+        <div className={["more", "client", "view", "info"].includes(quickPanel) ? "sr-only focus-within:not-sr-only" : "mb-3 flex items-center justify-between"}><h2 className="font-semibold">{quickPanel === "info" ? "Meeting information" : quickPanel === "security" ? "Meeting security" : quickPanel === "notes" ? "My Notes" : quickPanel === "ai" ? "Start Zoom AI" : quickPanel === "reactions" ? "Reactions" : quickPanel === "view" ? "View" : "More"}</h2><button type="button" aria-label="Close" onClick={() => setQuickPanel(null)} className="rounded p-1 text-white/70 hover:bg-white/10"><X className="h-4 w-4" /></button></div>
         {quickPanel === "client" && <><p>Join from Zoom Workplace app for best media quality.</p><button className="mt-3 float-right rounded-full bg-zoom-room-blue px-3 text-xs leading-5" onClick={() => { setQuickPanel(null); setNotice("You're in the browser meeting. Audio, video, sharing, chat, captions, whiteboard and breakout rooms all work here."); }}>Switch ↗</button></>}
         {quickPanel === "info" && meeting && <MeetingInfo meeting={meeting} title={meetingTitle} participantId={room.selfPeerId} isHost={isHost} />}
-        {quickPanel === "view" && <div className="space-y-1 text-sm">{(["Speaker View", "Gallery View", "Multi-speaker View"] as const).map(option => <button key={option} type="button" onClick={() => { setLayout(option); setQuickPanel(null); }} className="flex w-full items-center rounded px-2 py-2 text-left hover:bg-white/10"><span className="w-5">{layout === option ? "✓" : ""}</span>{option}</button>)}<div className="my-2 border-t border-white/15"/><button type="button" onClick={() => setSortMenu(v => !v)}>Sort Gallery By ›</button>{sortMenu && ["Join order", "Display name"].map(order => <button key={order} onClick={() => { setGalleryOrder(order); setSortMenu(false); }}>{galleryOrder === order ? "✓ " : ""}{order}</button>)}<button onClick={() => setGalleryOrder("Join order")}>Follow Host’s Video Order</button><div className="border-t border-white/15"/><button type="button" onClick={() => setHideSelf(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideSelf ? "Show Self View" : "Hide Self View"}</button><button type="button" onClick={() => setHideNonVideo(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideNonVideo ? "Show Non-video Participants" : "Hide Non-video Participants"}</button><div className="my-2 border-t border-white/15"/><button type="button" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen(); setQuickPanel(null); }} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">Fullscreen</button></div>}
-        {quickPanel === "security" && <><p className="text-sm leading-5 text-white/60">You are connected to this meeting with enhanced encryption.</p><div className="my-4 flex justify-between border-b border-white/10 pb-3 text-sm"><span className="text-white/60">Encryption</span><span>Enabled</span></div><button onClick={() => { setQuickPanel(null); setPanel("host"); }} className="block py-2 text-sm text-blue-300">Security settings</button></>}
+        {quickPanel === "view" && <div className="space-y-1 text-sm">{(["Speaker View", "Gallery View", "Multi-speaker View"] as const).map(option => <button key={option} type="button" onClick={() => { setLayout(option); setQuickPanel(null); }} className="flex w-full items-center rounded px-2 py-2 text-left hover:bg-white/10"><span className="w-5">{layout === option ? "✓" : ""}</span>{option}</button>)}<div className="my-2 border-t border-white/15"/><button type="button" onClick={() => setSortMenu(v => !v)}>Sort Gallery By ›</button>{sortMenu && ["Join order", "Display name", "Host first"].map(order => <button key={order} onClick={() => { setGalleryOrder(order); setSortMenu(false); }}>{galleryOrder === order ? "✓ " : ""}{order}</button>)}<button onClick={() => { setGalleryOrder("Host first"); setSortMenu(false); }}>Follow Host’s Video Order</button><div className="border-t border-white/15"/><button type="button" onClick={() => setHideSelf(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideSelf ? "Show Self View" : "Hide Self View"}</button><button type="button" onClick={() => setHideNonVideo(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideNonVideo ? "Show Non-video Participants" : "Hide Non-video Participants"}</button><div className="my-2 border-t border-white/15"/><button type="button" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen().catch(() => setNotice("Fullscreen is unavailable in this browser.")); setQuickPanel(null); }} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">Fullscreen</button></div>}
+        {quickPanel === "security" && <><p className="text-sm leading-5 text-white/60">Audio and video are encrypted in transit (WebRTC DTLS-SRTP). Chat, captions, whiteboard and signaling pass through this app server, so this is not end-to-end encryption.</p><div className="my-4 space-y-2 border-b border-white/10 pb-3 text-sm"><div className="flex justify-between"><span className="text-white/60">Media encryption</span><span>DTLS-SRTP</span></div><div className="flex justify-between"><span className="text-white/60">End-to-end encryption</span><span>Not available</span></div><div className="flex justify-between"><span className="text-white/60">Waiting room</span><span>{room.waitingRoom ? "On" : "Off"}</span></div><div className="flex justify-between"><span className="text-white/60">Meeting lock</span><span>{room.locked ? "Locked" : "Unlocked"}</span></div></div>{isHost ? <button onClick={() => { setQuickPanel(null); setPanel("host"); }} className="block py-2 text-sm text-blue-300">Security settings</button> : <p className="text-xs text-white/50">Only the host can change security settings.</p>}</>}
         {quickPanel === "notes" && <><p className="mb-3 text-xs leading-5 text-white/60">Take notes or use meeting transcript to create a personal summary for you.</p><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Use meeting transcript<input type="checkbox" checked={useTranscript} onChange={e => setUseTranscript(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm"><span>Auto-start note for<br/> future meetings</span><input type="checkbox" checked={autoNotes} onChange={e => setAutoNotes(e.target.checked)} className="accent-blue-500" /></label>{!isHost && !permissions.notes ? <p className="text-center text-xs text-white/60">The host has turned off My Notes for participants.</p> : <button onClick={() => { setQuickPanel(null); setPanel("notes"); if (useTranscript && !captionsOn && (isHost || permissions.captions) && captions.supported) setCaptionsOn(true); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start taking notes</button>}</>}
         {quickPanel === "ai" && <><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting questions<input type="checkbox" checked={aiQuestions} onChange={e => setAiQuestions(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting summary<input type="checkbox" checked={aiSummary} onChange={e => setAiSummary(e.target.checked)} className="accent-blue-500" /></label>{aiStarted ? aiSummaryView : <button onClick={() => { setAiStarted(true); if (!captionsOn && (isHost || permissions.captions) && captions.supported) setCaptionsOn(true); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start Zoom AI</button>}</>}
         {quickPanel === "reactions" && <div className="grid grid-cols-6 gap-2">{["👏", "👍", "❤️", "😂", "🎉", "☝️"].map(reaction => <button key={reaction} type="button" onClick={() => { room.sendReaction(reaction); showReaction(selfTileId, reaction); setQuickPanel(null); }} className="rounded-lg bg-white/[0.06] p-2 text-xl hover:bg-white/15">{reaction}</button>)}</div>}
@@ -686,6 +730,15 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
           <span>Your camera is off. Choose what to share.</span>
           <button type="button" onClick={toggleShare} className="rounded-lg bg-zoom-blue px-3 py-1.5 font-semibold">Choose screen</button>
         </div>
+      )}
+      {room.reconnectFailed && (
+        <p role="alert" className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-200">
+          Connection lost. Automatic reconnects did not work.
+          <button type="button" onClick={room.retryReconnect} className="rounded-lg bg-zoom-blue px-3 py-1.5 font-semibold text-white">Reconnect</button>
+        </p>
+      )}
+      {captionsOn && captions.error && (
+        <p role="alert" className="mx-4 mb-3 rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-amber-200">{captions.error}</p>
       )}
       {cameraError && (
         <p className="mx-4 mb-3 rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-amber-200">
@@ -719,6 +772,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       {room.selfAdmission === "waiting" ? <div className="grid min-h-0 flex-1 place-items-center bg-zoom-room-bg text-center text-white"><div><div className="mx-auto mb-5 size-10 animate-spin rounded-full border-4 border-white/20 border-t-blue-400"/><h2 className="text-xl font-medium">Please wait for the host to admit you</h2><p className="mt-2 text-sm text-white/55">You’re in the waiting room.</p><button onClick={leave} className="mt-6 rounded-lg bg-white/10 px-4 py-2 text-sm">Leave meeting</button></div></div> : <div className={styles.stage} onPointerEnter={() => { if (quickPanel === "notes" || quickPanel === "ai") setQuickPanel(null); }}>
         <main className="relative flex min-w-0 flex-1 items-center justify-center overflow-hidden bg-zoom-room-bg p-0">
           {stage}
+          {hiddenAudioPeers.map(peer => <div key={peer.peerId} className="hidden" aria-hidden>{peerTile(peer, true)}</div>)}
           {captionLines.length > 0 && <div aria-live="polite" className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex flex-col items-center gap-1 px-4">{captionLines.map(line => <p key={line.id} className="max-w-3xl rounded bg-black/75 px-3 py-1 text-center text-sm leading-6 sm:text-base"><span className="font-semibold text-white/70">{line.speaker}: </span>{line.text}</p>)}</div>}
         </main>
 

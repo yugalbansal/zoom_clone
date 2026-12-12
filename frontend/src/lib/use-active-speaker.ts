@@ -39,6 +39,9 @@ export function useActiveSpeaker(streams: Record<string, MediaStream | null>): s
         // A stream without a live audio track; skip it.
       }
     }
+    // If the previous speaker's stream is gone, clear the highlight
+    // now instead of waiting for a quiet period that never starts.
+    setSpeaker(previous => previous && meters.some(meter => meter.id === previous) ? previous : null);
     let current: string | null = null;
     let quietSince = 0;
     const timer = window.setInterval(() => {
