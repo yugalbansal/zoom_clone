@@ -30,21 +30,20 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   chat, share screen, leave), local camera via `getUserMedia` with a
   graceful fallback when permission is denied, and screen sharing sent to
   peers by swapping the outgoing video track.
-- **Live presence and chat** — one WebSocket per participant carries
-  signaling (offer/answer/ICE), join/leave presence, media state
-  (muted/camera-off), and in-meeting chat broadcast to the room. Chat is
-  in-memory only and is not stored after the meeting.
-- **Host controls** — the host can mute everyone or remove a participant
-  from the participants panel. Both are enforced on the server: only the
-  meeting's host (checked against the database) can send them, and a
-  removed participant is disconnected with an explanation. “Leave Meeting”
+- **Live presence and chat** — one authenticated WebSocket per participant carries
+  signaling (offer/answer/ICE), join/leave presence, media state, host
+  admission and lock controls, raise-hand events, reactions, and in-meeting
+  chat. Meeting chat is live only; Workplace conversations persist in SQLite.
+- **Host controls** — host-only actions are authorized by the server. The host
+  can mute participants, remove them, manage waiting-room admission, lock the
+  meeting, and enable or disable chat. Raise hand and reactions broadcast to
+  admitted participants. “Leave Meeting”
   exits only the current participant; “End Meeting for All” is a separate,
   host-only action that closes the room and returns to Home.
 - **Authentication** — signup/login with email and password (bcrypt),
-  JWT session in an httpOnly cookie, logout. A seeded demo user is
-  auto-logged-in so reviewers land straight on the dashboard, matching
-  the brief's "assume a default logged-in user" note; real accounts work
-  from the Sign in / Create account pages and only see their own meetings.
+  JWT session in an httpOnly cookie, logout, and revoke-all-sessions.
+  Authentication is strict; visitors can choose the explicit demo login.
+  Account data is scoped to the signed-in user.
 - **Seed data** — realistic sample users and meetings, inserted on backend
   startup only when the database is empty.
 - **Responsive** — desktop first, with tablet and mobile layouts.
@@ -160,13 +159,22 @@ Recent = meetings the user hosted that have ended, plus meetings they joined.
 | POST | `/api/meetings/instant` | Create an instant meeting |
 | POST | `/api/meetings/schedule` | Schedule a meeting |
 | GET | `/api/meetings/upcoming` | Upcoming meetings for the current user |
+| PATCH | `/api/meetings/{code}` | Update supported meeting settings |
+| DELETE | `/api/meetings/{code}` | Cancel a scheduled meeting |
 | GET | `/api/meetings/recent` | Recent meetings for the current user |
 | GET | `/api/meetings/{code}` | Look up a meeting by code |
-| POST | `/api/meetings/{code}/join` | Join with a display name |
-| POST | `/api/meetings/{code}/leave` | Leave (host leaving ends the meeting) |
+| POST | `/api/meetings/{code}/join` | Join with a display name and passcode |
+| POST | `/api/meetings/{code}/invite-join` | Create a guest session and join by invite |
+| POST | `/api/meetings/{code}/leave` | Leave the current participant session |
 | POST | `/api/meetings/{code}/end` | Host-only end for all participants |
 | GET | `/api/meetings/{code}/participants` | Active participants |
-| WS | `/api/ws/meetings/{code}` | Signaling, presence, chat, host controls |
+| GET/POST | `/api/scheduler/booking-pages` | Manage local booking pages |
+| POST | `/api/scheduler/booking-pages/{slug}/book` | Create a public booking |
+| GET/POST | `/api/scheduler/polls` | Manage availability polls and responses |
+| GET/POST | `/api/workspace/contacts` | Manage account contacts |
+| GET/POST | `/api/workspace/chats` | Persist conversations |
+| POST | `/api/workspace/chats/{id}/messages` | Persist a chat message |
+| WS | `/api/ws/meetings/{code}` | Authenticated signaling, presence, chat, host controls |
 
 ## Local setup
 
@@ -195,8 +203,8 @@ cp .env.example .env.local       # optional; defaults to localhost:8000
 npm run dev
 ```
 
-Open `http://localhost:3000` for the landing page, then Sign In or
-Meet to reach the dashboard at `/dashboard` as the demo user.
+Open `http://localhost:3000` for the landing page, then sign in or create
+an account. The login page also offers an explicit demo account action.
 
 ### Tests
 
@@ -213,6 +221,7 @@ Backend (`backend/.env`):
 | --- | --- | --- |
 | `DATABASE_URL` | `sqlite:///./zoom_clone.db` | SQLAlchemy database URL |
 | `JWT_SECRET` | dev placeholder | Signing secret; set a long random value in production |
+| `APP_ENV` | `development` | Set to `production` to reject placeholder JWT secrets at startup |
 | `FRONTEND_ORIGINS` | `http://localhost:3000` | Comma-separated CORS origins allowed to send cookies |
 | `COOKIE_SAMESITE` | `lax` | `lax` locally, `none` for cross-site production |
 | `COOKIE_SECURE` | `false` | `true` in production (HTTPS only cookie) |
@@ -222,10 +231,11 @@ Frontend (`frontend/.env.local`):
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Backend base URL, no trailing slash |
+| `NEXT_PUBLIC_TURN_SERVERS` | unset | Optional JSON array of `RTCIceServer` objects for TURN; credentials are delivered to every browser, so use provider issued short-lived credentials |
 
 ## Demo login and seed data
 
-- Demo account: `demo@zoomclone.app` / `Demo@1234` (auto-logged-in).
+- Demo account: `demo@zoomclone.app` / `Demo@1234` (available only through the explicit demo login action).
 - Also seeded: Priya Sharma (`priya@example.com`) and Arjun Mehta
   (`arjun@example.com`), two upcoming meetings, and recent meetings
   including one the demo user joined but did not host.
@@ -245,19 +255,19 @@ have its URL for the frontend config.
    from `backend/Procfile`:
    `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
 4. Add environment variables:
+   - `APP_ENV=production` — enables production startup checks
    - `JWT_SECRET` — a long random string
    - `FRONTEND_ORIGINS` — your Vercel URL, e.g. `https://your-app.vercel.app`
      (add a second origin after a comma if you also use a custom domain)
    - `COOKIE_SAMESITE=none`
    - `COOKIE_SECURE=true`
+   - `DATABASE_URL=sqlite:////data/zoom_clone.db` — after attaching a Railway volume mounted at `/data`
 5. Generate a public domain for the service and note the URL, e.g.
    `https://your-backend.up.railway.app`. Check
    `https://your-backend.up.railway.app/api/health` returns `{"status":"ok"}`.
 
-Note: SQLite on Railway lives on ephemeral disk unless you attach a volume
-and point `DATABASE_URL` at it, e.g. `sqlite:////data/zoom_clone.db`.
-Without a volume the database resets on redeploy and is re-seeded on
-startup, which keeps the demo working but loses user-created data.
+SQLite on Railway lives on ephemeral disk unless you attach a volume and
+point `DATABASE_URL` at it. Without a volume, data resets on redeploy.
 
 ### Frontend on Vercel
 
@@ -267,35 +277,35 @@ startup, which keeps the demo working but loses user-created data.
    backend URL from above, with no trailing slash.
 4. Deploy, then go back to Railway and make sure `FRONTEND_ORIGINS`
    exactly matches the deployed Vercel origin (scheme + host, no path).
-5. Open the Vercel URL for the landing page, then go to `/dashboard`:
-   you should land there as the demo user with seeded Upcoming and
-   Recent meetings.
+5. Open the Vercel URL and sign in (or choose the explicit demo action).
 
 WebSockets need no extra Railway setup: the frontend derives `wss://`
 from `NEXT_PUBLIC_API_URL`, and the session cookie authenticates the
 handshake. Keep the backend at one instance, because meeting rooms are
 held in that process's memory.
 
-The cross-site cookie settings matter: if login appears to succeed but the
-dashboard falls back to the demo user, `COOKIE_SAMESITE=none`,
-`COOKIE_SECURE=true`, or the `FRONTEND_ORIGINS` value is wrong.
+The cross-site cookie settings matter: if the browser does not retain the
+session, check `COOKIE_SAMESITE=none`, `COOKIE_SECURE=true`, and that
+`FRONTEND_ORIGINS` exactly matches the deployed frontend origin.
 
 ## Assumptions
 
-- The brief says "assume a default user is logged in" and lists auth as a
-  bonus, so the seeded demo user is auto-logged-in and real auth is built
-  alongside it rather than instead of it.
+- Demo access is an explicit login action. The application does not create
+  a session automatically.
 - "Recent" includes meetings that ended, meetings you joined, and scheduled
   meetings you can still start after their planned time. "Upcoming" shows
   future scheduled meetings.
 - Joining requires a display name and either a meeting ID or an invite link.
   Visitors can join as guests. This assessment uses the meeting ID as the
   invitation credential.
-- When the host leaves, the meeting ends. Participants leaving only
-  records their own `left_at`.
+- The host can leave while keeping the meeting active, or explicitly end it
+  for all participants. Participants leaving only records their own `left_at`.
 - In-meeting chat is broadcast live over the WebSocket but not persisted;
   it disappears when the meeting ends.
-- Video is a WebRTC mesh with public STUN only and no TURN server. That
+- Calls are native WebRTC meetings hosted by this application, not calls
+  routed through Zoom services. Video is a mesh with public STUN servers. A TURN provider can be
+  configured with `NEXT_PUBLIC_TURN_SERVERS`; its JSON is shipped to every
+  client, so use time-limited credentials. That
   works well for small meetings on typical home networks, but each
   participant uploads once per peer (so large meetings need an SFU), and
   strict/symmetric NAT or some corporate firewalls may fail to connect
@@ -306,3 +316,17 @@ dashboard falls back to the demo user, `COOKIE_SAMESITE=none`,
 - To test real video, start a meeting in one browser and open its invite link
   in a separate browser or incognito window. Allow camera and microphone in
   both windows, then check video, chat, mute-all, and removal.
+
+
+### Current integration boundaries
+
+- Meeting invites are local join URLs that users can copy and share. The app
+  does not send email invitations because SMTP is not configured.
+- Calendar entries are local scheduled meetings. Google, Microsoft, and Apple
+  calendar sync requires provider OAuth credentials and is not enabled.
+- Zoom.com/Zoom.us destinations are not used for application controls;
+  unsupported product destinations render disabled local UI.
+- The in-memory rate limiter and WebRTC room registry require one backend
+  process. Horizontal scaling needs shared rate-limit and signaling state.
+- Captions, breakout rooms, whiteboards, and actual Zoom AI are unavailable;
+  those meeting controls are disabled in the local meeting UI.
