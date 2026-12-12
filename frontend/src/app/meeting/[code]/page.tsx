@@ -166,14 +166,14 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     }
     streamRef.current?.getTracks().forEach((track) => track.stop());
     screenStreamRef.current?.getTracks().forEach((track) => track.stop());
-    router.push("/");
+    router.push("/dashboard");
   }
 
   if (error) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-zoom-dark px-4 text-center text-white">
         <h1 className="text-xl font-semibold">{error}</h1>
-        <Link href="/" className="rounded-lg bg-zoom-blue px-5 py-2.5 font-semibold hover:bg-blue-700">
+        <Link href="/dashboard" className="rounded-lg bg-zoom-blue px-5 py-2.5 font-semibold hover:bg-blue-700">
           Back to dashboard
         </Link>
       </main>

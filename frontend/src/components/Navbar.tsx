@@ -29,11 +29,11 @@ export default function Navbar() {
   return (
     <header className="sticky top-0 z-40 border-b border-zoom-border bg-white">
       <div className="mx-auto flex h-16 max-w-6xl items-center gap-6 px-4 sm:px-6">
-        <Link href="/" className="text-3xl font-bold lowercase tracking-tight text-zoom-blue">
+        <Link href="/dashboard" className="text-3xl font-bold lowercase tracking-tight text-zoom-blue">
           zoom
         </Link>
         <nav className="hidden items-center gap-5 text-sm font-medium text-zoom-dark md:flex">
-          <Link href="/" className="hover:text-zoom-blue">Home</Link>
+          <Link href="/dashboard" className="hover:text-zoom-blue">Home</Link>
           <span className="cursor-default text-zoom-grey" title="Placeholder">Meetings</span>
           <span className="cursor-default text-zoom-grey" title="Placeholder">Chat</span>
           <span className="cursor-default text-zoom-grey" title="Placeholder">Contacts</span>

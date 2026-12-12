@@ -23,7 +23,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
     try {
       if (isSignup) await signup(name.trim(), email.trim(), password);
       else await login(email.trim(), password);
-      router.push("/");
+      router.push("/dashboard");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong.");
       setSubmitting(false);
