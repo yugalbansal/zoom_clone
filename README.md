@@ -23,6 +23,18 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
 - **Join meeting** — by meeting ID or pasted invite link, with a display
   name step and clear errors for unknown or malformed IDs. Invite visitors
   without a personal account receive a separate guest session.
+- **Passcodes like Zoom** — every instant meeting gets a passcode and
+  scheduled meetings use the one set in the form. Invite links
+  (`/j/<meeting id>?pwd=<token>`) carry a signed token, so link joiners go
+  straight in; joining by meeting ID shows an "Enter meeting passcode" step
+  (the six-digit numeric passcode also works).
+- **Meeting information and Invite** — the "i" next to the meeting title
+  shows the invite link (copy button), meeting ID, host, passcode, numeric
+  passcode and participant ID. Participants > Invite (or More > Invite)
+  opens a dialog with Copy Invite Link and Copy Invitation.
+- **Joining screen** — "Joining Meeting…" is shown until the meeting socket
+  is connected, then the room opens with the top bar and toolbar docked
+  around the video stage.
 - **Schedule meeting** — title, description, date/time picker and duration;
   saved to the database and shown under Upcoming with a copyable invite link.
 - **Meeting room** — participant grid with real peer-to-peer WebRTC video
@@ -35,8 +47,9 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   admission and lock controls, raise-hand events, reactions, and in-meeting
   chat. Meeting chat is live only; Workplace conversations persist in SQLite.
 - **Host controls** — host-only actions are authorized by the server. The host
-  can mute participants, remove them, manage waiting-room admission, lock the
-  meeting, and enable or disable chat. Raise hand and reactions broadcast to
+  can mute everyone or one person, remove people (a removed person cannot
+  rejoin), manage waiting-room admission, lock the meeting, and enable or
+  disable chat. Changes show instantly for the host and live for everyone. Raise hand and reactions broadcast to
   admitted participants. “Leave Meeting”
   exits only the current participant; “End Meeting for All” is a separate,
   host-only action that closes the room and returns to Home.
@@ -88,7 +101,7 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
 frontend/
   src/app/            Pages: landing (/), workplace home (/dashboard),
                       /wc/home, /chat, /calendar, /contacts, /login, /signup, /join,
-                      /meeting/[code]
+                      /j/[code] (invite links), /meeting/[code]
   src/components/     Navbar, modals, meeting cards, meeting-room and
                       landing-page pieces
   src/lib/            api.ts (all network calls), use-webrtc.ts
@@ -131,48 +144,80 @@ Key choices:
 
 ### Database schema
 
+![Database schema: users, meetings, participants, notes, feedback and Workplace tables](docs/database-schema.png)
+
+The same diagram as Mermaid source (GitHub renders it; the image above is
+the fallback for viewers that do not):
+
+<details>
+<summary>Mermaid ER diagram</summary>
+
 ```mermaid
 erDiagram
     users ||--o{ meetings : hosts
     users ||--o{ participants : "joins as"
     meetings ||--o{ participants : has
+    meetings ||--o{ meetings : "recurring occurrences"
     meetings ||--o{ meeting_notes : has
     users ||--o{ meeting_notes : writes
     meetings ||--o{ meeting_feedback : receives
     users ||--o{ meeting_feedback : gives
+    users ||--o{ contacts : owns
+    users ||--o{ chat_conversations : owns
+    chat_conversations ||--o{ chat_messages : contains
+    users ||--o{ booking_pages : owns
+    users ||--o{ availability_polls : owns
+    availability_polls ||--o{ poll_responses : collects
 
     users {
         int id PK
         string name
         string email UK
-        string password_hash
+        string password_hash "bcrypt"
+        string phone
+        string timezone
+        string language
+        int token_version "bumped to revoke all sessions"
+        string personal_meeting_code UK "11 digits"
         datetime created_at
     }
     meetings {
         int id PK
-        string meeting_code UK
+        string meeting_code UK "11 digits, public ID"
         int host_id FK
-        string type "instant | scheduled"
+        string type "instant or scheduled"
         string title
-        string description
-        datetime start_time
+        text description
+        datetime start_time "UTC"
         int duration_minutes
-        string status "scheduled | live | ended"
+        string status "scheduled, live or ended"
+        string passcode "empty when off"
+        bool waiting_room_enabled
+        bool host_video_on
+        bool participant_video_on
+        bool chat_enabled
+        bool join_anytime "join before host"
+        bool mute_on_entry
+        bool auto_record
+        bool locked
+        int recurrence_parent_id FK "first occurrence"
+        string recurrence_rule
+        text invitees "comma separated emails"
         datetime created_at
     }
     participants {
         int id PK
         int meeting_id FK
-        int user_id FK "nullable for guests"
+        int user_id FK "guest accounts too"
         string display_name
-        string role "host | participant"
-        string admission "admitted | waiting"
+        string role "host or participant"
+        string admission "admitted or waiting"
         datetime joined_at
         datetime left_at "null while in meeting"
     }
     meeting_notes {
         int id PK
-        int meeting_id FK
+        int meeting_id FK "unique with user_id"
         int user_id FK
         text content
         text transcript
@@ -182,17 +227,82 @@ erDiagram
         int id PK
         int meeting_id FK
         int user_id FK
-        string rating "good | bad"
+        string rating "good or bad"
         text comment
+        datetime created_at
+    }
+    contacts {
+        int id PK
+        int user_id FK
+        string name
+        string email
+        bool starred
+        datetime created_at
+    }
+    chat_conversations {
+        int id PK
+        int user_id FK
+        string peer_name
+        string peer_email
+        datetime created_at
+    }
+    chat_messages {
+        int id PK
+        int conversation_id FK
+        string sender "me or peer"
+        text text
+        datetime created_at
+    }
+    booking_pages {
+        int id PK
+        int user_id FK
+        string name
+        string slug UK
+        int duration_minutes
+        string kind
+        bool active
+        datetime created_at
+    }
+    availability_polls {
+        int id PK
+        int user_id FK
+        string name
+        string slug UK
+        int duration_minutes
+        string timezone
+        text slots_json
+        datetime created_at
+    }
+    poll_responses {
+        int id PK
+        int poll_id FK
+        string responder_name
+        string chosen_slot
         datetime created_at
     }
 ```
 
-`meeting_notes` is unique per (meeting, user). The meetings table also
-stores the schedule options (passcode, waiting room, mute on entry, lock,
-recurrence parent and rule, invitees). Workplace tables (`contacts`,
-`chat_conversations`, `chat_messages`, `booking_pages`,
-`availability_polls`, `poll_responses`) each belong to a user. SQLite runs
+</details>
+
+Design notes:
+
+- `meeting_code` (11 digits, unique) is the public ID used in links; the
+  integer `id` never leaves the API.
+- `participants` is the join table between `users` and `meetings` and keeps
+  history: a row per visit, `left_at` is NULL while someone is in the room,
+  and `admission` tracks the waiting room. Guests joining from an invite
+  link get a lightweight guest `users` row, so every participant has a user.
+- `meetings.passcode` is the meeting's shared secret (shown to the host and
+  in-meeting, as in Zoom), so it is stored as text; account passwords are
+  bcrypt hashes. Invite-link `pwd` tokens and the numeric passcode are
+  derived from it with HMAC and are never stored.
+- Recurring meetings are separate rows linked by `recurrence_parent_id`, so
+  each occurrence can be started, edited or cancelled on its own.
+- `meeting_notes` is unique per (meeting, user). CHECK constraints guard the
+  enum-like columns (`type`, `status`, `role`, `admission`, `rating`).
+- Workplace tables (`contacts`, `chat_conversations`, `chat_messages`,
+  `booking_pages`, `availability_polls`, `poll_responses`) each belong to a
+  user and cascade with it. SQLite runs
 with `PRAGMA foreign_keys=ON` and WAL journaling.
 
 Upcoming = scheduled meetings in the future hosted by the current user.
@@ -215,8 +325,9 @@ Recent = meetings the user hosted that have ended, plus meetings they joined.
 | DELETE | `/api/meetings/{code}` | Cancel a scheduled meeting |
 | GET | `/api/meetings/recent` | Recent meetings for the current user |
 | GET | `/api/meetings/{code}` | Look up a meeting by code |
-| POST | `/api/meetings/{code}/join` | Join with a display name and passcode |
-| POST | `/api/meetings/{code}/invite-join` | Create a guest session and join by invite |
+| GET | `/api/meetings/{code}/invite` | Public lookup for the join page (title, host, whether a passcode is needed) |
+| POST | `/api/meetings/{code}/join` | Join with a display name and a passcode or invite `pwd` token |
+| POST | `/api/meetings/{code}/invite-join` | Create a guest session and join by invite (passcode or `pwd`) |
 | POST | `/api/meetings/{code}/leave` | Leave the current participant session |
 | POST | `/api/meetings/{code}/end` | Host-only end for all participants |
 | GET | `/api/meetings/{code}/participants` | Active participants |

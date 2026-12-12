@@ -37,7 +37,7 @@ Keep the Zoom-inspired UI intact while controls use real application behavior. U
 - [x] Run local startup/API health verification after the backend test rerun.
 
 ## Latest verification
-- Backend pytest suite: 38 passed (one upstream Starlette deprecation warning).
+- Backend pytest suite: 49 passed (one upstream Starlette deprecation warning).
 - Frontend TypeScript check and optimized production build: passed.
 - Backend `/api/health`: returned `{"status":"ok"}`.
 - Frontend `/` served HTTP 200 on port 3001 because port 3000 was already occupied.
