@@ -9,16 +9,19 @@ invitees answer with a chosen slot, visible to the owner.
 import json
 import re
 import secrets
+import threading
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.ratelimit import check_rate_limit
-from app.core.security import get_current_user
+from app.core.security import get_account_user, get_current_user
 from app.db.database import get_db
 from app.models.meeting import Meeting
 from app.models.user import User, utcnow
@@ -30,13 +33,39 @@ router = APIRouter(prefix="/api/scheduler", tags=["scheduler"])
 
 def _slugify(name: str) -> str:
     base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "page"
-    return f"{base}-{secrets.token_hex(3)}"
+    # 64 bits of entropy: slugs are public URLs, not secrets, but they
+    # should not be enumerable by guessing the owner's name.
+    return f"{base}-{secrets.token_hex(8)}"
+
+
+def _clean_name(value: str) -> str:
+    cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in value or "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+Name200 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Name120 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+# Serialises booking conflict-check + insert per owner in this single
+# backend process, so concurrent requests cannot double-book a slot.
+_booking_locks: dict[int, threading.Lock] = {}
+_booking_locks_guard = threading.Lock()
+
+
+def _booking_lock(owner_id: int) -> threading.Lock:
+    with _booking_locks_guard:
+        return _booking_locks.setdefault(owner_id, threading.Lock())
 
 
 class BookingPageRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: Name200
     kind: str = Field(default="one-on-one", max_length=20)
     duration_minutes: int = Field(default=30, ge=5, le=480)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        return _clean_name(value)
 
     @field_validator("kind")
     @classmethod
@@ -57,8 +86,16 @@ class BookingPageResponse(BaseModel):
 
 
 class BookSlotRequest(BaseModel):
-    visitor_name: str = Field(min_length=1, max_length=120)
+    visitor_name: Name120
     start_time: datetime
+
+    @field_validator("visitor_name")
+    @classmethod
+    def clean_visitor_name(cls, value: str) -> str:
+        cleaned = _clean_name(value)
+        if not cleaned:
+            raise ValueError("Enter your name")
+        return cleaned
 
     @field_validator("start_time")
     @classmethod
@@ -69,10 +106,15 @@ class BookSlotRequest(BaseModel):
 
 
 class PollRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: Name200
     duration_minutes: int = Field(default=30, ge=5, le=480)
     timezone: str = Field(default="Asia/Kolkata", max_length=64)
     slots: list[str] = Field(default=[], max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        return _clean_name(value)
 
     @field_validator("timezone")
     @classmethod
@@ -98,6 +140,8 @@ class PollRequest(BaseModel):
             parsed = parsed.astimezone(timezone.utc)
             if parsed <= now:
                 raise ValueError("Poll times must be in the future")
+            if parsed > now + timedelta(days=365):
+                raise ValueError("Poll times must be within the next year")
             stamp = parsed.isoformat()
             if stamp not in normalised:
                 normalised.append(stamp)
@@ -117,8 +161,16 @@ class PollResponseOut(BaseModel):
 
 
 class PollAnswerRequest(BaseModel):
-    responder_name: str = Field(min_length=1, max_length=120)
+    responder_name: Name120
     chosen_slot: str = Field(min_length=1, max_length=64)
+
+    @field_validator("responder_name")
+    @classmethod
+    def clean_responder_name(cls, value: str) -> str:
+        cleaned = _clean_name(value)
+        if not cleaned:
+            raise ValueError("Enter your name")
+        return cleaned
 
 
 def _page_out(page: BookingPage) -> BookingPageResponse:
@@ -162,7 +214,7 @@ def _poll_out(poll: AvailabilityPoll, db: Session, include_responses: bool) -> P
 
 @router.get("/booking-pages", response_model=list[BookingPageResponse])
 def list_booking_pages(
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
+    db: Session = Depends(get_db), current_user: User = Depends(get_account_user)
 ):
     rows = db.scalars(
         select(BookingPage)
@@ -177,7 +229,7 @@ def create_booking_page(
     payload: BookingPageRequest,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
     check_rate_limit(request, "workspace_write", current_user.email)
     page = BookingPage(
@@ -194,7 +246,8 @@ def create_booking_page(
 
 
 @router.get("/booking-pages/{slug}", response_model=BookingPageResponse)
-def get_public_booking_page(slug: str, db: Session = Depends(get_db)):
+def get_public_booking_page(slug: str, request: Request, db: Session = Depends(get_db)):
+    check_rate_limit(request, "public_read", slug)
     page = db.scalar(select(BookingPage).where(BookingPage.slug == slug))
     if page is None or not page.active:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Booking page not found")
@@ -224,32 +277,37 @@ def book_slot(
         start = start.astimezone(timezone.utc).replace(tzinfo=None)
     if start <= utcnow():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a future time")
+    if start > utcnow() + timedelta(days=365):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a time within the next year")
     end = start + timedelta(minutes=page.duration_minutes)
-    conflicts = db.scalars(
-        select(Meeting).where(
-            Meeting.host_id == owner.id,
-            Meeting.type == "scheduled",
-            Meeting.status.in_(("scheduled", "live")),
-            Meeting.start_time < end,
+    # Conflict check and insert under one per-owner lock: without it,
+    # concurrent bookings of the same slot can all pass the check.
+    with _booking_lock(owner.id):
+        conflicts = db.scalars(
+            select(Meeting).where(
+                Meeting.host_id == owner.id,
+                Meeting.type == "scheduled",
+                Meeting.status.in_(("scheduled", "live")),
+                Meeting.start_time < end,
+            )
+        ).all()
+        if any(
+            start < meeting.start_time + timedelta(minutes=meeting.duration_minutes)
+            for meeting in conflicts
+        ):
+            raise HTTPException(status.HTTP_409_CONFLICT, "That time is no longer available")
+        meeting = meeting_service._create_with_unique_code(
+            db,
+            Meeting(
+                host_id=owner.id,
+                type="scheduled",
+                title=f"{page.name} with {payload.visitor_name.strip()}",
+                description=f"Booked via {page.name}",
+                start_time=start,
+                duration_minutes=page.duration_minutes,
+                status="scheduled",
+            ),
         )
-    ).all()
-    if any(
-        start < meeting.start_time + timedelta(minutes=meeting.duration_minutes)
-        for meeting in conflicts
-    ):
-        raise HTTPException(status.HTTP_409_CONFLICT, "That time is no longer available")
-    meeting = meeting_service._create_with_unique_code(
-        db,
-        Meeting(
-            host_id=owner.id,
-            type="scheduled",
-            title=f"{page.name} with {payload.visitor_name.strip()}",
-            description=f"Booked via {page.name}",
-            start_time=start,
-            duration_minutes=page.duration_minutes,
-            status="scheduled",
-        ),
-    )
     code = meeting.meeting_code
     return {
         "meeting_code": code,
@@ -260,7 +318,7 @@ def book_slot(
 
 
 @router.get("/polls", response_model=list[PollResponseOut])
-def list_polls(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_polls(db: Session = Depends(get_db), current_user: User = Depends(get_account_user)):
     rows = db.scalars(
         select(AvailabilityPoll)
         .where(AvailabilityPoll.user_id == current_user.id)
@@ -274,7 +332,7 @@ def create_poll(
     payload: PollRequest,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
     check_rate_limit(request, "workspace_write", current_user.email)
     slots = [str(s)[:64] for s in payload.slots if str(s).strip()][:200]
@@ -293,7 +351,8 @@ def create_poll(
 
 
 @router.get("/polls/{slug}", response_model=PollResponseOut)
-def get_public_poll(slug: str, db: Session = Depends(get_db)):
+def get_public_poll(slug: str, request: Request, db: Session = Depends(get_db)):
+    check_rate_limit(request, "public_read", slug)
     poll = db.scalar(select(AvailabilityPoll).where(AvailabilityPoll.slug == slug))
     if poll is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Poll not found")
@@ -319,11 +378,36 @@ def answer_poll(
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "That time was not offered in this poll"
         )
+    # One response per responder: answering again updates the choice
+    # instead of stuffing the poll with duplicates.
+    name = payload.responder_name.strip()[:120]
+    existing = db.scalar(
+        select(PollResponse).where(
+            PollResponse.poll_id == poll.id,
+            func.lower(PollResponse.responder_name) == name.lower(),
+        )
+    )
+    if existing is not None:
+        existing.chosen_slot = payload.chosen_slot
+        db.commit()
+        return {"detail": "Response updated"}
     row = PollResponse(
         poll_id=poll.id,
-        responder_name=payload.responder_name.strip()[:120],
+        responder_name=name,
         chosen_slot=payload.chosen_slot,
     )
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(
+            select(PollResponse).where(
+                PollResponse.poll_id == poll.id,
+                PollResponse.responder_name == name,
+            )
+        )
+        if existing is not None:
+            existing.chosen_slot = payload.chosen_slot
+            db.commit()
     return {"detail": "Response recorded"}

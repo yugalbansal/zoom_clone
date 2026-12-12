@@ -18,11 +18,17 @@ import logging
 import time
 import urllib.request
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.security import get_current_user
+from app.core.ratelimit import check_rate_limit
+from app.core.security import get_current_user, is_guest_user
+from app.db.database import get_db
 from app.models import User
+from app.models.meeting import Meeting
+from app.models.participant import Participant
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/rtc", tags=["rtc"])
@@ -109,6 +115,29 @@ def turn_servers(user_id: int) -> list[dict]:
 
 
 @router.get("/ice-servers")
-def ice_servers(user: User = Depends(get_current_user)) -> dict:
+def ice_servers(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    check_rate_limit(request, "ice_servers", user.email)
+    if is_guest_user(user):
+        # Guests may use the relay for the meeting they are in, not
+        # harvest credentials for unrelated traffic.
+        in_meeting = db.scalar(
+            select(Participant.id)
+            .join(Meeting, Meeting.id == Participant.meeting_id)
+            .where(
+                Participant.user_id == user.id,
+                Participant.left_at.is_(None),
+                Participant.admission == "admitted",
+                Meeting.status != "ended",
+            )
+        )
+        if in_meeting is None:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Join a meeting to get connection settings",
+            )
     relays = turn_servers(user.id)
     return {"ice_servers": STUN_SERVERS + relays, "relay": bool(relays)}

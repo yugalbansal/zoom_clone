@@ -11,12 +11,13 @@ import re
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+from typing import Annotated
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.ratelimit import check_rate_limit
-from app.core.security import get_current_user
+from app.core.security import get_account_user
 from app.db.database import get_db
 from app.models.user import User
 from app.models.workspace import ChatConversation, ChatMessageRow, Contact
@@ -25,10 +26,22 @@ router = APIRouter(prefix="/api/workspace", tags=["workspace"])
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+Name120 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+def _clean_name(value: str) -> str:
+    cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in value or "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
 
 class ContactRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: Name120
     email: str = Field(min_length=3, max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        return _clean_name(value)
 
 
 class ContactResponse(BaseModel):
@@ -41,12 +54,17 @@ class ContactResponse(BaseModel):
 
 
 class ChatStartRequest(BaseModel):
-    peer_name: str = Field(min_length=1, max_length=120)
+    peer_name: Name120
+
+    @field_validator("peer_name")
+    @classmethod
+    def clean_peer_name(cls, value: str) -> str:
+        return _clean_name(value)
     peer_email: str = Field(default="", max_length=255)
 
 
 class ChatMessageRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=2000)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
 
 class ChatMessageResponse(BaseModel):
@@ -82,7 +100,7 @@ def _owned_conversation(db: Session, user: User, conversation_id: int) -> ChatCo
 
 
 @router.get("/contacts", response_model=list[ContactResponse])
-def list_contacts(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_contacts(db: Session = Depends(get_db), current_user: User = Depends(get_account_user)):
     rows = db.scalars(
         select(Contact).where(Contact.user_id == current_user.id).order_by(Contact.name)
     ).all()
@@ -97,13 +115,13 @@ def add_contact(
     payload: ContactRequest,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
     check_rate_limit(request, "workspace_write", current_user.email)
     name = payload.name.strip()
     email = payload.email.strip().lower()
     if not EMAIL_RE.match(email):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Enter a valid email address")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid email address")
     existing = db.scalar(
         select(Contact).where(
             Contact.user_id == current_user.id, Contact.email == email
@@ -126,7 +144,7 @@ def add_contact(
 def delete_contact(
     contact_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
     contact = db.scalar(
         select(Contact).where(
@@ -141,7 +159,7 @@ def delete_contact(
 
 
 @router.get("/chats", response_model=list[ConversationResponse])
-def list_chats(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_chats(db: Session = Depends(get_db), current_user: User = Depends(get_account_user)):
     rows = db.scalars(
         select(ChatConversation)
         .options(joinedload(ChatConversation.messages))
@@ -174,7 +192,7 @@ def start_chat(
     payload: ChatStartRequest,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
     """Find-or-create the thread for a peer name/email pair."""
     check_rate_limit(request, "workspace_write", current_user.email)
@@ -209,13 +227,13 @@ def send_chat_message(
     payload: ChatMessageRequest,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_account_user),
 ):
     check_rate_limit(request, "workspace_write", current_user.email)
     conversation = _owned_conversation(db, current_user, conversation_id)
     text = payload.text.strip()
     if not text:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Message cannot be empty")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Message cannot be empty")
     row = ChatMessageRow(conversation_id=conversation.id, sender="me", text=text[:2000])
     db.add(row)
     db.commit()
