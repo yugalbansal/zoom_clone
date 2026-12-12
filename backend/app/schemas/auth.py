@@ -8,7 +8,8 @@ EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 class SignupRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(max_length=255)
-    password: str = Field(min_length=8, max_length=128)
+    # bcrypt caps at 72 bytes; reject longer passwords instead of truncating.
+    password: str = Field(min_length=8, max_length=72)
 
     @field_validator("email")
     @classmethod
@@ -26,7 +27,7 @@ class SignupRequest(BaseModel):
 
 class LoginRequest(BaseModel):
     email: str = Field(max_length=255)
-    password: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=72)
 
     @field_validator("email")
     @classmethod
@@ -39,5 +40,22 @@ class UserResponse(BaseModel):
     name: str
     email: str
     is_demo: bool = False
+    phone: str = ""
+    timezone: str = "Asia/Kolkata"
+    language: str = "English"
+    personal_meeting_code: str = ""
+    personal_meeting_formatted: str = ""
 
     model_config = {"from_attributes": True}
+
+
+class UpdateProfileRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    phone: str | None = Field(default=None, max_length=32)
+    timezone: str | None = Field(default=None, max_length=64)
+    language: str | None = Field(default=None, max_length=64)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str | None) -> str | None:
+        return value.strip() if isinstance(value, str) else value

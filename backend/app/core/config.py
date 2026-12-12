@@ -8,6 +8,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    app_env: str = "development"
     database_url: str = "sqlite:///./zoom_clone.db"
     jwt_secret: str = "dev-only-secret-change-in-production"
     jwt_expire_days: int = 7

@@ -13,18 +13,30 @@ COOKIE_NAME = "access_token"
 
 
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    # bcrypt silently truncates beyond 72 bytes; reject longer instead of
+    # quietly weakening the credential the user thinks they set. Signup
+    # allows up to 128 chars, so enforce at the hashing boundary too.
+    raw = password.encode()
+    if len(raw) > 72:
+        raise ValueError("Password is too long (max 72 bytes)")
+    return bcrypt.hashpw(raw, bcrypt.gensalt()).decode()
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(password.encode(), password_hash.encode())
+    raw = password.encode()
+    if len(raw) > 72:
+        return False
+    try:
+        return bcrypt.checkpw(raw, password_hash.encode())
+    except (ValueError, TypeError):
+        return False
 
 
-def create_access_token(user_id: int) -> str:
+def create_access_token(user_id: int, token_version: int = 0) -> str:
     settings = get_settings()
     expires = datetime.now(timezone.utc) + timedelta(days=settings.jwt_expire_days)
     return jwt.encode(
-        {"sub": str(user_id), "exp": expires},
+        {"sub": str(user_id), "exp": expires, "tv": token_version},
         settings.jwt_secret,
         algorithm="HS256",
     )
@@ -34,7 +46,7 @@ def set_auth_cookie(response: Response, user: User) -> None:
     settings = get_settings()
     response.set_cookie(
         key=COOKIE_NAME,
-        value=create_access_token(user.id),
+        value=create_access_token(user.id, getattr(user, "token_version", 0) or 0),
         httponly=True,  # page JavaScript must never be able to read the token
         samesite=settings.cookie_samesite,
         secure=settings.cookie_secure,
@@ -61,11 +73,19 @@ def user_id_from_token(access_token: str | None) -> int | None:
     handshake (which turns it into a close code), so both transports accept
     exactly the same cookie and no second credential exists to leak.
     """
+    claims = token_claims(access_token)
+    if claims is None:
+        return None
+    return claims[0]
+
+
+def token_claims(access_token: str | None) -> tuple[int, int] | None:
+    """Return (user_id, token_version) or None for a missing/bad token."""
     if not access_token:
         return None
     try:
         payload = jwt.decode(access_token, get_settings().jwt_secret, algorithms=["HS256"])
-        return int(payload["sub"])
+        return int(payload["sub"]), int(payload.get("tv", 0))
     except (jwt.PyJWTError, KeyError, ValueError):
         return None
 
@@ -77,10 +97,26 @@ def get_current_user(
     """Resolve the logged-in user from the JWT cookie, or return 401."""
     if not access_token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
-    user_id = user_id_from_token(access_token)
-    if user_id is None:
+    claims = token_claims(access_token)
+    if claims is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session")
+    user_id, token_version = claims
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer exists")
+    # "Sign out of all sessions" bumps token_version; older cookies die here.
+    if token_version != (getattr(user, "token_version", 0) or 0):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session has been revoked")
+    return user
+
+
+def user_from_token(db: Session, access_token: str | None) -> User | None:
+    """Optional-cookie variant used by invite-join and the WS handshake."""
+    claims = token_claims(access_token)
+    if claims is None:
+        return None
+    user_id, token_version = claims
+    user = db.get(User, user_id)
+    if user is None or token_version != (getattr(user, "token_version", 0) or 0):
+        return None
     return user
