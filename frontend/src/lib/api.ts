@@ -160,6 +160,7 @@ export const api = {
     request<{ detail: string }>(`/api/meetings/${code}`, { method: "DELETE" }),
   upcomingMeetings: () => request<Meeting[]>("/api/meetings/upcoming"),
   recentMeetings: () => request<Meeting[]>("/api/meetings/recent"),
+  iceServers: () => request<{ ice_servers: RTCIceServer[]; relay: boolean }>("/api/rtc/ice-servers"),
   getMeeting: (code: string) => request<Meeting>(`/api/meetings/${code}`),
   getInviteMeeting: (code: string) => request<InviteMeeting>(`/api/meetings/${code}/invite`),
   joinMeeting: (code: string, displayName: string, secret: JoinSecret = {}) =>

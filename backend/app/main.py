@@ -8,7 +8,7 @@ from app.core.config import get_settings
 from app.db.database import Base, SessionLocal, engine
 from app.db.migrations import backfill_personal_codes, run_migrations
 from app.db.seed import seed_if_empty
-from app.routers import auth, meetings, scheduler, signaling, workspace
+from app.routers import auth, meetings, rtc, scheduler, signaling, workspace
 
 # Importing models registers every table on Base.metadata before create_all.
 from app import models  # noqa: F401
@@ -68,6 +68,7 @@ app.include_router(meetings.router)
 app.include_router(signaling.router)
 app.include_router(workspace.router)
 app.include_router(scheduler.router)
+app.include_router(rtc.router)
 
 
 @app.api_route("/api/health", methods=["GET", "HEAD"])

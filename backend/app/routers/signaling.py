@@ -106,7 +106,10 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         # Host rights are decided here, from the database, once. Later
         # host-action messages are checked against this role, never against
         # anything the client claims in a message.
-        role = "host" if meeting.host_id == user.id else "participant"
+        is_owner = meeting.host_id == user.id
+        live_room = signaling.registry.room(meeting_code)
+        is_cohost = bool(live_room and user.id in live_room.cohosts)
+        role = "host" if is_owner or is_cohost else "participant"
         display_name = _display_name(
             db, meeting, user, websocket.query_params.get("display_name")
         )
@@ -183,6 +186,7 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         websocket=websocket,
         muted=bool(mute_on_entry and role != "host"),
         admission=admission,
+        owner=is_owner,
     )
     existing = signaling.registry.join(meeting_code, peer)
     admitted_existing = [p for p in existing if p.admission == "admitted"]
@@ -198,6 +202,7 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
             "type": "welcome",
             "peer_id": peer.peer_id,
             "role": peer.role,
+            "owner": peer.owner,
             "admission": peer.admission,
             "chat_enabled": chat_enabled,
             "waiting_room": waiting_enabled,
@@ -248,7 +253,18 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         # Presence cleanup is the same however the socket ended: Leave
         # button, tab close, network drop, or removal by the host. Without
         # this, ghost peers would linger in everyone else's grid.
+        room_before_leave = signaling.registry.room(meeting_code)
+        closed_whiteboard = bool(
+            room_before_leave and room_before_leave.whiteboard_open_by == peer.peer_id
+        )
+        if closed_whiteboard and room_before_leave is not None:
+            room_before_leave.whiteboard_open_by = None
         left = signaling.registry.leave(meeting_code, peer.peer_id)
+        if closed_whiteboard:
+            await signaling.broadcast(
+                meeting_code,
+                {"type": "whiteboard-share", "enabled": False, "peer_id": peer.peer_id, "display_name": peer.display_name},
+            )
         if left is not None:
             await signaling.broadcast(
                 meeting_code, {"type": "peer-left", "peer_id": peer.peer_id}
@@ -383,8 +399,16 @@ async def _handle_message(
         room = signaling.registry.room(meeting_code)
         if room is None:
             return False
-        if peer.role != "host" and not room.permissions["whiteboard"]:
-            await signaling.send(peer, {"type": "error", "message": "The host has turned off whiteboards"})
+        can_draw = (
+            peer.role == "host"
+            or room.whiteboard_open_by == peer.peer_id
+            or room.permissions["whiteboard"]
+        )
+        if not can_draw:
+            await signaling.send(peer, {"type": "error", "message": "Only the host can draw on this whiteboard"})
+            return False
+        if message_type == "whiteboard-clear" and peer.role != "host" and room.whiteboard_open_by != peer.peer_id:
+            await signaling.send(peer, {"type": "error", "message": "Only the host can clear the whiteboard"})
             return False
         if message_type == "whiteboard-clear":
             room.whiteboard.clear()
@@ -405,6 +429,30 @@ async def _handle_message(
             meeting_code,
             {"type": "whiteboard-stroke", "stroke": stroke},
             exclude_peer_id=peer.peer_id,
+        )
+        return False
+
+    if message_type == "whiteboard-share":
+        room = signaling.registry.room(meeting_code)
+        if room is None:
+            return False
+        enabled = bool(message["enabled"])
+        if enabled:
+            if peer.role != "host" and not room.permissions["share_screen"]:
+                await signaling.send(peer, {"type": "error", "message": "The host has disabled sharing"})
+                return False
+            room.whiteboard_open_by = peer.peer_id
+        else:
+            if room.whiteboard_open_by is None:
+                return False
+            if peer.role != "host" and room.whiteboard_open_by != peer.peer_id:
+                await signaling.send(peer, {"type": "error", "message": "Only the person sharing the whiteboard can close it"})
+                return False
+            room.whiteboard_open_by = None
+        # Everyone, the sharer included, opens or closes the board together.
+        await signaling.broadcast(
+            meeting_code,
+            {"type": "whiteboard-share", "enabled": enabled, "peer_id": peer.peer_id, "display_name": peer.display_name},
         )
         return False
 
@@ -483,6 +531,17 @@ async def _handle_message(
         )
         return False
 
+    # Only the meeting's owner may hand out or take back co-host rights,
+    # and nobody but the owner may act on the owner.
+    if message_type in ("make-host", "revoke-host") and not peer.owner:
+        await signaling.send(peer, {"type": "error", "message": "Only the host can change co-hosts"})
+        return False
+    if message_type in ("mute-participant", "remove-participant", "ask-start-video", "revoke-host"):
+        maybe_owner = signaling.registry.get(meeting_code, message["peer_id"])
+        if maybe_owner is not None and maybe_owner.owner and not peer.owner:
+            await signaling.send(peer, {"type": "error", "message": "Co-hosts cannot do that to the host"})
+            return False
+
     if message_type == "mute-participant":
         target = _target(meeting_code, message["peer_id"], peer)
         if target is None:
@@ -507,16 +566,44 @@ async def _handle_message(
         await signaling.send(target, {"type": "ask-start-video", "from_name": peer.display_name})
         return False
 
+    if message_type == "revoke-host":
+        target = _target(meeting_code, message["peer_id"], peer)
+        if target is None or target.owner or target.role != "host":
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        target.role = "participant"
+        room = signaling.registry.room(meeting_code)
+        if room is not None:
+            room.cohosts.discard(target.user_id)
+        await signaling.send(
+            target, {"type": "error", "message": f"{peer.display_name} withdrew your co-host permission"}
+        )
+        await signaling.broadcast(
+            meeting_code, {"type": "role-changed", "peer_id": target.peer_id, "role": "participant"}
+        )
+        return False
+
     if message_type == "make-host":
         target = _target(meeting_code, message["peer_id"], peer)
         if target is None:
             await signaling.send(peer, {"type": "error", "message": "Peer not found"})
             return False
+        room = signaling.registry.room(meeting_code)
+        if room is not None:
+            room.cohosts.add(target.user_id)
         # Co-host for this live session: host controls in the room. The
         # scheduled meeting itself (edit, end for all) stays with its owner.
         target.role = "host"
         await signaling.broadcast(
             meeting_code, {"type": "role-changed", "peer_id": target.peer_id, "role": "host"}
+        )
+        # A new co-host manages the waiting room too, so it needs the list.
+        await signaling.send(
+            target,
+            {
+                "type": "waiting-list",
+                "waiting": [p.to_public() for p in signaling.registry.peers(meeting_code) if p.admission == "waiting"],
+            },
         )
         return False
 
@@ -722,11 +809,12 @@ def _room_state(meeting_code: str, peer: signaling.Peer) -> dict:
     """Room-wide state a newly connected (admitted) client needs."""
     room = signaling.registry.room(meeting_code)
     if room is None or peer.admission != "admitted":
-        return {"permissions": dict(signaling.DEFAULT_PERMISSIONS), "whiteboard": [], "breakouts": []}
+        return {"permissions": dict(signaling.DEFAULT_PERMISSIONS), "whiteboard": [], "breakouts": [], "whiteboard_open_by": None}
     return {
         "permissions": room.permissions,
         "whiteboard": room.whiteboard,
         "breakouts": room.breakouts,
+        "whiteboard_open_by": room.whiteboard_open_by,
     }
 
 

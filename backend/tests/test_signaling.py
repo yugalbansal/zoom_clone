@@ -275,3 +275,104 @@ def test_host_remove_disconnects_guest(room):
     rejoin = guest.post(f"/api/meetings/{code}/join", json={"display_name": "Guest User"})
     assert rejoin.status_code == 403
     assert "removed" in rejoin.json()["detail"]
+
+
+def test_waiting_room_notifies_host_with_peer(room):
+    host, guest, code = room
+    with connect(host, code, "Host User") as host_ws:
+        host_ws.receive_json()
+        host_ws.send_json({"type": "waiting-room", "enabled": True})
+        third = signup_client("Late User", "late@example.com")
+        assert third.post(f"/api/meetings/{code}/join", json={"display_name": "Late User"}).status_code == 200
+        with connect(third, code, "Late User") as late_ws:
+            assert late_ws.receive_json()["admission"] == "waiting"
+            notice = host_ws.receive_json()
+            assert notice["type"] == "peer-waiting"
+            assert notice["peer"]["display_name"] == "Late User"
+
+
+def test_owner_can_make_and_withdraw_cohost(room):
+    host, guest, code = room
+    with connect(host, code, "Host User") as host_ws:
+        host_welcome = host_ws.receive_json()
+        assert host_welcome["owner"] is True
+        with connect(guest, code, "Guest User") as guest_ws:
+            guest_welcome = guest_ws.receive_json()
+            assert guest_welcome["owner"] is False
+            host_ws.receive_json()
+            guest_id = guest_welcome["peer_id"]
+
+            host_ws.send_json({"type": "make-host", "peer_id": guest_id})
+            assert host_ws.receive_json() == {"type": "role-changed", "peer_id": guest_id, "role": "host"}
+            assert guest_ws.receive_json()["type"] == "role-changed"
+            assert guest_ws.receive_json()["type"] == "waiting-list"
+
+            # A co-host cannot act on the meeting's own host.
+            guest_ws.send_json({"type": "remove-participant", "peer_id": host_welcome["peer_id"]})
+            assert guest_ws.receive_json()["message"] == "Co-hosts cannot do that to the host"
+            guest_ws.send_json({"type": "make-host", "peer_id": host_welcome["peer_id"]})
+            assert guest_ws.receive_json()["message"] == "Only the host can change co-hosts"
+
+            host_ws.send_json({"type": "revoke-host", "peer_id": guest_id})
+            assert guest_ws.receive_json()["message"] == "Host User withdrew your co-host permission"
+            assert guest_ws.receive_json() == {"type": "role-changed", "peer_id": guest_id, "role": "participant"}
+            assert host_ws.receive_json()["role"] == "participant"
+
+            guest_ws.send_json({"type": "mute-all"})
+            assert guest_ws.receive_json()["message"] == "Only the host can do that"
+
+
+def test_whiteboard_share_opens_for_everyone_and_participants_view_only(room):
+    host, guest, code = room
+    stroke = {"color": "#000000", "width": 3, "points": [[0.1, 0.1], [0.2, 0.2]]}
+    with connect(host, code, "Host User") as host_ws:
+        host_welcome = host_ws.receive_json()
+        with connect(guest, code, "Guest User") as guest_ws:
+            guest_ws.receive_json()
+            host_ws.receive_json()
+
+            host_ws.send_json({"type": "whiteboard-share", "enabled": True})
+            opened = guest_ws.receive_json()
+            assert opened["type"] == "whiteboard-share" and opened["enabled"] is True
+            assert opened["peer_id"] == host_welcome["peer_id"]
+            assert host_ws.receive_json()["enabled"] is True
+
+            # Participants cannot draw until the host allows it.
+            guest_ws.send_json({"type": "whiteboard-stroke", "stroke": stroke})
+            assert guest_ws.receive_json()["message"] == "Only the host can draw on this whiteboard"
+            # Nor close someone else's whiteboard.
+            guest_ws.send_json({"type": "whiteboard-share", "enabled": False})
+            assert guest_ws.receive_json()["type"] == "error"
+
+            host_ws.send_json({"type": "permissions", "permissions": {"whiteboard": True}})
+            guest_ws.receive_json()
+            host_ws.receive_json()
+            guest_ws.send_json({"type": "whiteboard-stroke", "stroke": stroke})
+            assert host_ws.receive_json()["type"] == "whiteboard-stroke"
+
+            # A late joiner opens straight onto the shared board.
+            late = signup_client("Late User", "late-board@example.com")
+            assert late.post(f"/api/meetings/{code}/join", json={"display_name": "Late User"}).status_code == 200
+            with connect(late, code, "Late User") as late_ws:
+                assert late_ws.receive_json()["whiteboard_open_by"] == host_welcome["peer_id"]
+
+
+def test_ice_servers_requires_login_and_returns_stun(client):
+    assert client.get("/api/rtc/ice-servers").status_code == 401
+    user = signup_client("Ice User", "ice@example.com")
+    body = user.get("/api/rtc/ice-servers").json()
+    assert body["relay"] is False
+    assert any("stun:" in str(server["urls"]) for server in body["ice_servers"])
+
+
+def test_ice_servers_mints_coturn_rest_credentials(monkeypatch):
+    from app.core.config import get_settings
+    from app.routers import rtc
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "turn_urls", "turn:turn.example.com:3478")
+    monkeypatch.setattr(settings, "turn_secret", "s3cret")
+    servers = rtc.turn_servers(7)
+    assert servers[0]["urls"] == ["turn:turn.example.com:3478"]
+    assert servers[0]["username"].endswith(":7")
+    assert servers[0]["credential"]

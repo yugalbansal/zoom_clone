@@ -141,3 +141,9 @@ body {
 @media (min-width: 1024px) and (prefers-reduced-motion: no-preference) {
   .zoom-story { transition: flex-basis 300ms ease, flex-grow 300ms ease, width 300ms ease; }
 }
+
+@keyframes reaction-pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  70% { transform: scale(1.15); opacity: 1; }
+  100% { transform: scale(1); }
+}

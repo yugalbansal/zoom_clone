@@ -45,11 +45,14 @@ CLIENT_MESSAGE_TYPES = {
     "mute-participant",
     "ask-start-video",
     "make-host",
+    "revoke-host",
     "permissions",
     "breakout-open",
     "breakout-close",
     "breakout-broadcast",
     "breakout-join",
+    # Open or close the shared whiteboard for everyone in the room.
+    "whiteboard-share",
 }
 # Host controls checked on the server against the peer's role.
 HOST_TYPES = {
@@ -62,6 +65,7 @@ HOST_TYPES = {
     "mute-participant",
     "ask-start-video",
     "make-host",
+    "revoke-host",
     "permissions",
     "breakout-open",
     "breakout-close",
@@ -79,7 +83,9 @@ DEFAULT_PERMISSIONS = {
     "rename_self": True,
     "share_screen": True,
     "share_multiple": False,
-    "whiteboard": True,
+    # As in Zoom, participants view a shared whiteboard; the host lets them
+    # draw on it (Host tools > Allow participants to: Whiteboard).
+    "whiteboard": False,
     "captions": True,
     "notes": True,
     "ai_summary": True,
@@ -107,6 +113,9 @@ class Peer:
     # chat and captions are scoped to peers with the same group.
     group: int = 0
     sharing: bool = False
+    # The meeting's owner (its host account). Co-hosts also have role
+    # "host" but owner False, so they cannot demote or remove the owner.
+    owner: bool = False
 
     def to_public(self) -> dict:
         """What other clients may see. Never expose the socket or email."""
@@ -121,6 +130,7 @@ class Peer:
             "admission": self.admission,
             "group": self.group,
             "sharing": self.sharing,
+            "owner": self.owner,
         }
 
 
@@ -131,6 +141,11 @@ class Room:
     whiteboard: list[dict] = field(default_factory=list)
     # Names of open breakout rooms (index + 1 is the group number).
     breakouts: list[str] = field(default_factory=list)
+    # Accounts made co-host in this live session; they keep the role if
+    # their connection drops and comes back.
+    cohosts: set[int] = field(default_factory=set)
+    # Peer id of whoever opened the shared whiteboard, or None when closed.
+    whiteboard_open_by: str | None = None
 
 
 class RoomRegistry:
@@ -276,7 +291,9 @@ def validate_client_message(raw: object) -> dict | None:
             return None
         if "peer_id" in raw and not isinstance(raw["peer_id"], str):
             return None
-    if message_type in ("mute-participant", "ask-start-video", "make-host"):
+    if message_type == "whiteboard-share" and not isinstance(raw.get("enabled"), bool):
+        return None
+    if message_type in ("mute-participant", "ask-start-video", "make-host", "revoke-host"):
         if not isinstance(raw.get("peer_id"), str) or not raw["peer_id"]:
             return None
     if message_type == "permissions":

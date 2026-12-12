@@ -92,7 +92,7 @@ export default function HostTools({ open, onClose, onMuteAll, waitingRoom, locke
       </label>
       {choose("Who can override sharing", ["Host Only", "All Participants"], "screen")}
       <p className="mt-3 border-t border-zoom-room-divider py-3 text-zoom-room-copy-muted">Whiteboards</p>
-      {permission("Share whiteboard", "whiteboard")}
+      {permission("Draw on shared whiteboards", "whiteboard")}
       {choose("Who can override sharing", ["Host Only", "All Participants"], "whiteboard")}
       {choose("Who can initiate new whiteboard", ["All Participants", "Host Only"])}
     </>}

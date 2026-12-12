@@ -20,6 +20,21 @@ class Settings(BaseSettings):
     # COOKIE_SECURE=true, otherwise the browser drops the cookie.
     cookie_samesite: str = "lax"
     cookie_secure: bool = False
+    # TURN relay for WebRTC. Without one, video and audio only connect when
+    # both browsers can reach each other directly; phones on mobile data and
+    # many campus or office networks cannot. Configure ONE provider:
+    #   Cloudflare Realtime TURN: CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN
+    #   Metered.ca:               METERED_TURN_DOMAIN + METERED_TURN_API_KEY
+    #   Own coturn (REST auth):   TURN_URLS + TURN_SECRET
+    #   Static credentials:       TURN_URLS + TURN_USERNAME + TURN_CREDENTIAL
+    cloudflare_turn_key_id: str = ""
+    cloudflare_turn_api_token: str = ""
+    metered_turn_domain: str = ""
+    metered_turn_api_key: str = ""
+    turn_urls: str = ""
+    turn_secret: str = ""
+    turn_username: str = ""
+    turn_credential: str = ""
 
     @property
     def cors_origins(self) -> list[str]:

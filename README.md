@@ -42,6 +42,10 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   chat, share screen, leave), local camera via `getUserMedia` with a
   graceful fallback when permission is denied, and screen sharing sent to
   peers by swapping the outgoing video track.
+- **Reactions** — the reaction pops up on the sender's video tile for
+  everyone, as in Zoom.
+- **Waiting room alerts** — hosts and co-hosts get a "has entered the
+  waiting room" pop-up with Admit and a chime, and a badge on Participants.
 - **Live presence and chat** — one authenticated WebSocket per participant carries
   signaling (offer/answer/ICE), join/leave presence, media state, host
   admission and lock controls, raise-hand events, reactions, and in-meeting
@@ -334,6 +338,7 @@ Recent = meetings the user hosted that have ended, plus meetings they joined.
 | GET/PUT | `/api/meetings/{code}/notes` | Read or save my notes and transcript |
 | GET | `/api/meetings/notes` | All my saved meeting notes |
 | POST | `/api/meetings/{code}/feedback` | Post-meeting rating |
+| GET | `/api/rtc/ice-servers` | STUN plus short-lived TURN credentials for WebRTC |
 | GET/POST | `/api/scheduler/booking-pages` | Manage local booking pages |
 | POST | `/api/scheduler/booking-pages/{slug}/book` | Create a public booking |
 | GET/POST | `/api/scheduler/polls` | Manage availability polls and responses |
@@ -391,13 +396,17 @@ Backend (`backend/.env`):
 | `FRONTEND_ORIGINS` | `http://localhost:3000` | Comma-separated CORS origins allowed to send cookies |
 | `COOKIE_SAMESITE` | `lax` | `lax` locally, `none` for cross-site production |
 | `COOKIE_SECURE` | `false` | `true` in production (HTTPS only cookie) |
+| `CLOUDFLARE_TURN_KEY_ID` / `CLOUDFLARE_TURN_API_TOKEN` | unset | TURN relay via Cloudflare Realtime (recommended, free tier) |
+| `METERED_TURN_DOMAIN` / `METERED_TURN_API_KEY` | unset | TURN relay via Metered.ca instead (e.g. `yourapp.metered.live`) |
+| `TURN_URLS` + `TURN_SECRET` | unset | Your own coturn with `use-auth-secret` (time-limited REST credentials) |
+| `TURN_URLS` + `TURN_USERNAME` + `TURN_CREDENTIAL` | unset | Any TURN server with fixed credentials |
 
 Frontend (`frontend/.env.local`):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Backend base URL, no trailing slash |
-| `NEXT_PUBLIC_TURN_SERVERS` | unset | Optional JSON array of `RTCIceServer` objects for TURN; credentials are delivered to every browser, so use provider issued short-lived credentials |
+| `NEXT_PUBLIC_TURN_SERVERS` | unset | Optional extra `RTCIceServer` JSON array; prefer the backend TURN variables, which mint short-lived credentials |
 
 ## Demo login and seed data
 
@@ -432,6 +441,26 @@ have its URL for the frontend config.
 5. Generate a public domain for the service and note the URL, e.g.
    `https://your-backend.up.railway.app`. Check
    `https://your-backend.up.railway.app/api/health` returns `{"status":"ok"}`.
+
+#### TURN relay (needed for calls across different networks)
+
+Chat and presence travel over the WebSocket, but audio, video and screen
+share go browser to browser. Two laptops on home Wi-Fi usually connect
+directly; a phone on mobile data, a college or office network, or two
+people behind strict NAT do not, and without a relay they join the
+meeting, see each other in Participants, and get no audio or video. The
+backend hands each browser short-lived TURN credentials from
+`GET /api/rtc/ice-servers`. Set one provider on Railway:
+
+- **Cloudflare Realtime (free tier):** Cloudflare dashboard > Realtime >
+  TURN Server > Create. Set `CLOUDFLARE_TURN_KEY_ID` (the Turn Token ID)
+  and `CLOUDFLARE_TURN_API_TOKEN` (the API token).
+- **Metered.ca (free tier):** create a TURN app, then set
+  `METERED_TURN_DOMAIN` (e.g. `yourapp.metered.live`) and
+  `METERED_TURN_API_KEY`.
+
+With no provider set, calls fall back to STUN only, and a tile shows
+"Can't connect audio and video" when the networks need a relay.
 
 `backend/railway.json` sets the start command, the `/api/health`
 health check and the restart policy, so Railway needs no extra build
@@ -516,13 +545,19 @@ origin, because CORS and the WebSocket origin check use it.
 - In-meeting chat is broadcast live over the WebSocket but not persisted;
   it disappears when the meeting ends.
 - Calls are native WebRTC meetings hosted by this application, not calls
-  routed through Zoom services. Video is a mesh with public STUN servers. A TURN provider can be
-  configured with `NEXT_PUBLIC_TURN_SERVERS`; its JSON is shipped to every
-  client, so use time-limited credentials. That
-  works well for small meetings on typical home networks, but each
-  participant uploads once per peer (so large meetings need an SFU), and
-  strict/symmetric NAT or some corporate firewalls may fail to connect
-  without TURN.
+  routed through Zoom services. Media is a peer-to-peer mesh using STUN,
+  plus a TURN relay when one is configured (see Deployment), whose
+  credentials the backend mints per user with a short lifetime. Each
+  participant uploads once per peer, so large meetings would need an SFU.
+  A failed connection is retried with an ICE restart before the tile
+  reports it.
+- The whiteboard is shared like a screen: whoever opens it opens it for
+  everyone, and that person or a host closes it for everyone. Participants
+  view it and draw only when the host allows it (Host tools > Draw on
+  shared whiteboards), as in Zoom.
+- Only the meeting's own host makes or withdraws co-hosts. Co-hosts get the
+  in-meeting host controls (including the waiting room) but cannot mute,
+  remove or demote the host, or end the meeting for everyone.
 - Mute-all signals each client to mute its microphone and updates the UI.
   A modified client could unmute itself; hard enforcement would require
   media to flow through a server (SFU) that can drop the audio.

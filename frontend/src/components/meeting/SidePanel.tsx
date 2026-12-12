@@ -22,6 +22,9 @@ interface SidePanelProps {
   onMuteParticipant: (peerId: string) => void;
   onAskStartVideo: (peerId: string) => void;
   onMakeHost: (peerId: string) => void;
+  onRevokeHost: (peerId: string) => void;
+  /** The meeting's own host; only they manage co-hosts. */
+  isOwner: boolean;
   /** Rename yourself (no peerId) or, as host, someone else. */
   onRename: (name: string, peerId?: string) => void;
   canRenameSelf: boolean;
@@ -30,7 +33,7 @@ interface SidePanelProps {
 
 const EMOJIS = ["😀", "😂", "👍", "👏", "🎉", "❤️", "🙏", "🔥", "😮", "😢", "✅", "👋"];
 
-export default function SidePanel({ kind, participants, waitingParticipants, messages, onSendMessage, isHost, chatEnabled, onMuteAll, onRemoveParticipant, onAdmitParticipant, onClose, onInvite, onMore, meetingTitle, onMuteParticipant, onAskStartVideo, onMakeHost, onRename, canRenameSelf, breakoutRooms }: SidePanelProps) {
+export default function SidePanel({ kind, participants, waitingParticipants, messages, onSendMessage, isHost, chatEnabled, onMuteAll, onRemoveParticipant, onAdmitParticipant, onClose, onInvite, onMore, meetingTitle, onMuteParticipant, onAskStartVideo, onMakeHost, onRevokeHost, isOwner, onRename, canRenameSelf, breakoutRooms }: SidePanelProps) {
   const [draft, setDraft] = useState("");
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -39,6 +42,12 @@ export default function SidePanel({ kind, participants, waitingParticipants, mes
     setMenuFor(null);
     const next = window.prompt("Enter a new name", participant.displayName)?.trim();
     if (next && next !== participant.displayName) onRename(next.slice(0, 120), participant.isSelf ? undefined : participant.peerId);
+  }
+
+  function roleLabel(participant: RoomParticipant) {
+    const role = participant.role === "host" ? (participant.owner ? "Host" : "Co-host") : "";
+    if (participant.isSelf) return role ? ` (${role}, me)` : " (me)";
+    return role ? ` (${role})` : "";
   }
 
   const [tip, setTip] = useState(false);
@@ -63,22 +72,24 @@ export default function SidePanel({ kind, participants, waitingParticipants, mes
 
       {kind === "participants" ? <>
         <ul className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          {isHost && waitingParticipants.length > 0 && <li className="flex items-center justify-between pb-1 pt-1 text-xs font-semibold uppercase tracking-wide text-white/60"><span>Waiting Room ({waitingParticipants.length})</span>{waitingParticipants.length > 1 && <button type="button" onClick={() => waitingParticipants.forEach(participant => onAdmitParticipant(participant.peerId))} className="rounded-full bg-zoom-room-blue px-3 py-1 text-xs normal-case tracking-normal text-white">Admit all</button>}</li>}
           {isHost && waitingParticipants.map(participant => <li key={participant.peerId} className="flex min-h-10 items-center gap-3 border-b border-white/[0.04] py-2"><span className="min-w-0 flex-1 truncate text-sm">{participant.displayName} <span className="text-xs text-white/50">(Waiting)</span></span><button type="button" onClick={() => onAdmitParticipant(participant.peerId)} className="rounded-full bg-zoom-room-blue px-3 py-1 text-xs">Admit</button><button type="button" onClick={() => onRemoveParticipant(participant.peerId)} className="rounded px-2 py-1 text-xs text-white/70">Remove</button></li>)}
           {participants.map(participant => <li key={participant.peerId} className="group flex min-h-10 items-center gap-3 border-b border-white/[0.04] py-2">
             <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-zoom-room-avatar-muted text-sm font-semibold text-white">{participant.displayName.slice(0, 1).toUpperCase()}</span>
-            <span className="min-w-0 flex-1 truncate text-sm">{participant.displayName}{participant.isSelf ? ` (${participant.role === "host" ? "Host, me" : "me"})` : participant.role === "host" ? " (Host)" : ""}{breakoutRooms.length > 0 && participant.group > 0 && <span className="block text-xs text-white/50">{breakoutRooms[participant.group - 1] ?? `Room ${participant.group}`}</span>}</span>
+            <span className="min-w-0 flex-1 truncate text-sm">{participant.displayName}{roleLabel(participant)}{breakoutRooms.length > 0 && participant.group > 0 && <span className="block text-xs text-white/50">{breakoutRooms[participant.group - 1] ?? `Room ${participant.group}`}</span>}</span>
             {participant.handRaised && <Hand size={15} className="text-amber-300" aria-label="Hand raised" />}
             {participant.muted && <MicOff size={16} className="text-zoom-room-red" aria-label="Muted" />}
             {participant.videoOff && <VideoOff size={16} className="text-zoom-room-red" aria-label="Video off" />}
-            {isHost && !participant.isSelf && <button type="button" onClick={() => onRemoveParticipant(participant.peerId)} aria-label={`Remove ${participant.displayName}`} title="Remove" className="rounded p-1 text-white/70 hover:bg-white/10 hover:text-white"><UserX size={17} aria-hidden /></button>}
+            {isHost && !participant.isSelf && (isOwner || !participant.owner) && <button type="button" onClick={() => onRemoveParticipant(participant.peerId)} aria-label={`Remove ${participant.displayName}`} title="Remove" className="rounded p-1 text-white/70 hover:bg-white/10 hover:text-white"><UserX size={17} aria-hidden /></button>}
             {<span className="relative">
               <button type="button" onClick={() => { if (isHost || (participant.isSelf && canRenameSelf)) setMenuFor(current => current === participant.peerId ? null : participant.peerId); else onMore(); }} aria-label={`More options for ${participant.displayName}`} aria-expanded={menuFor === participant.peerId} className="rounded p-1 text-white/70 hover:bg-white/10"><Ellipsis size={18} aria-hidden /></button>
               {menuFor === participant.peerId && <span role="menu" className="absolute right-0 top-8 z-20 flex w-48 flex-col rounded-lg border border-white/10 bg-zoom-room-avatar py-1 text-sm shadow-xl [&>button]:px-3 [&>button]:py-2 [&>button]:text-left [&>button:hover]:bg-white/10">
-                {isHost && !participant.isSelf && !participant.muted && <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onMuteParticipant(participant.peerId); }}>Mute</button>}
+                {isHost && !participant.isSelf && !participant.muted && (isOwner || !participant.owner) && <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onMuteParticipant(participant.peerId); }}>Mute</button>}
                 {isHost && !participant.isSelf && participant.videoOff && <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onAskStartVideo(participant.peerId); }}>Ask to Start Video</button>}
                 {(participant.isSelf ? canRenameSelf || isHost : isHost) && <button type="button" role="menuitem" onClick={() => rename(participant)}>Rename</button>}
-                {isHost && !participant.isSelf && participant.role !== "host" && <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onMakeHost(participant.peerId); }}>Make Co-Host</button>}
-                {isHost && !participant.isSelf && <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onRemoveParticipant(participant.peerId); }} className="text-red-300">Remove</button>}
+                {isOwner && !participant.isSelf && participant.role !== "host" && <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onMakeHost(participant.peerId); }}>Make Co-Host</button>}
+                {isOwner && !participant.isSelf && participant.role === "host" && !participant.owner && <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onRevokeHost(participant.peerId); }}>Withdraw Co-Host Permission</button>}
+                {isHost && !participant.isSelf && (isOwner || !participant.owner) && <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onRemoveParticipant(participant.peerId); }} className="text-red-300">Remove</button>}
               </span>}
             </span>}
           </li>)}

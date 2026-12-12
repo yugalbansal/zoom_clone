@@ -83,6 +83,8 @@ export interface RoomPeer {
   /** 0 = main session, 1..N = breakout room. */
   group: number;
   sharing: boolean;
+  /** The meeting's own host (as opposed to a co-host). */
+  owner: boolean;
 }
 
 export interface ChatMessage {
