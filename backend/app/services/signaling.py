@@ -8,7 +8,10 @@ be scaled to multiple instances without moving this registry to a shared
 pub/sub such as Redis, because two instances would hold different rooms.
 """
 
+import json
+import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -76,6 +79,18 @@ MAX_NAME_LENGTH = 120
 MAX_STROKE_POINTS = 2000
 MAX_WHITEBOARD_STROKES = 3000
 MAX_BREAKOUT_ROOMS = 20
+# Relayed SDP/ICE payloads are small; anything larger is abuse, not a call.
+MAX_RELAY_BYTES = 65_536
+MAX_FRAME_BYTES = 131_072
+MAX_PEERS_PER_USER = 3
+# Per-peer sliding-window limits: (max messages, window seconds).
+RATE_LIMITS = {
+    "chat": (20, 10),
+    "caption": (30, 10),
+    "whiteboard-stroke": (240, 10),
+    "relay": (300, 10),
+    "overall": (500, 10),
+}
 # Participant permissions the host can toggle (Host tools > permissions).
 DEFAULT_PERMISSIONS = {
     "unmute_self": True,
@@ -116,12 +131,14 @@ class Peer:
     # The meeting's owner (its host account). Co-hosts also have role
     # "host" but owner False, so they cannot demote or remove the owner.
     owner: bool = False
+    # Sliding windows for the per-peer rate limits (not shared).
+    rate_windows: dict[str, deque] = field(default_factory=dict)
 
     def to_public(self) -> dict:
-        """What other clients may see. Never expose the socket or email."""
+        """What other clients may see. Never expose the socket, email,
+        or the sequential account id (peer_id is enough)."""
         return {
             "peer_id": self.peer_id,
-            "user_id": self.user_id,
             "display_name": self.display_name,
             "role": self.role,
             "muted": self.muted,
@@ -146,6 +163,12 @@ class Room:
     cohosts: set[int] = field(default_factory=set)
     # Peer id of whoever opened the shared whiteboard, or None when closed.
     whiteboard_open_by: str | None = None
+    # Live session settings. The owner's toggles also persist to the
+    # meeting row; a co-host's toggles apply to this session only, so
+    # they cannot permanently reconfigure the owner's scheduled meeting.
+    waiting_room_enabled: bool | None = None
+    locked: bool | None = None
+    chat_enabled: bool | None = None
 
 
 class RoomRegistry:
@@ -221,16 +244,37 @@ async def broadcast(
     message: dict,
     exclude_peer_id: str | None = None,
     group: int | None = None,
+    include_hosts: bool = False,
 ) -> None:
-    """Send to every admitted peer, optionally only one breakout group."""
+    """Send to every admitted peer, optionally only one breakout group.
+
+    Presence-style events pass ``include_hosts`` so hosts keep managing
+    every room while participants only see their own session.
+    """
     for peer in registry.peers(meeting_code):
         # The waiting room is a security boundary: waiting peers do not
         # receive chat, peer identities, media state, or meeting controls.
         if peer.peer_id == exclude_peer_id or peer.admission != "admitted":
             continue
         if group is not None and peer.group != group:
-            continue
+            if not (include_hosts and peer.role == "host"):
+                continue
         await send(peer, message)
+
+
+def rate_limited(peer: Peer, message_type: str) -> bool:
+    """Sliding-window per-peer limit; True when the message is excess."""
+    category = "relay" if message_type in RELAY_TYPES else message_type
+    now = time.monotonic()
+    for key in {category, "overall"}:
+        limit, window = RATE_LIMITS.get(key, RATE_LIMITS["overall"])
+        queue = peer.rate_windows.setdefault(key, deque())
+        while queue and now - queue[0] >= window:
+            queue.popleft()
+        if len(queue) >= limit:
+            return True
+        queue.append(now)
+    return False
 
 
 def validate_client_message(raw: object) -> dict | None:
@@ -251,6 +295,12 @@ def validate_client_message(raw: object) -> dict | None:
         if message_type in ("offer", "answer") and not isinstance(raw.get("sdp"), dict):
             return None
         if message_type == "ice-candidate" and not isinstance(raw.get("candidate"), dict):
+            return None
+        payload = raw.get("sdp") if message_type in ("offer", "answer") else raw.get("candidate")
+        try:
+            if len(json.dumps(payload)) > MAX_RELAY_BYTES:
+                return None
+        except (TypeError, ValueError):
             return None
     if message_type == "chat":
         text = raw.get("text")
@@ -311,14 +361,14 @@ def validate_client_message(raw: object) -> dict | None:
             return None
         if not isinstance(assignments, dict):
             return None
-        if any(not isinstance(k, str) or not isinstance(v, int) or not 0 <= v <= len(rooms) for k, v in assignments.items()):
+        if any(not isinstance(k, str) or type(v) is not int or not 0 <= v <= len(rooms) for k, v in assignments.items()):
             return None
     if message_type == "breakout-broadcast":
         text = raw.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_CHAT_LENGTH:
             return None
     if message_type == "breakout-join":
-        if not isinstance(raw.get("group"), int) or raw["group"] < 0:
+        if type(raw.get("group")) is not int or raw["group"] < 0:
             return None
     return raw
 
@@ -332,7 +382,7 @@ def _valid_stroke(stroke: object) -> bool:
     points = stroke.get("points")
     if not isinstance(color, str) or len(color) > 20:
         return False
-    if not isinstance(width, (int, float)) or not 0 < width <= 40:
+    if isinstance(width, bool) or not isinstance(width, (int, float)) or not 0 < width <= 40:
         return False
     if not isinstance(points, list) or not 1 <= len(points) <= MAX_STROKE_POINTS:
         return False
@@ -340,7 +390,10 @@ def _valid_stroke(stroke: object) -> bool:
         if (
             not isinstance(point, list)
             or len(point) != 2
-            or not all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in point)
+            or not all(
+                not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v <= 1
+                for v in point
+            )
         ):
             return False
     return True
