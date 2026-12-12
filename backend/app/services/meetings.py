@@ -129,7 +129,7 @@ def list_recent(db: Session, user: User) -> list[Meeting]:
             .options(joinedload(Meeting.host))
             .where(
                 or_(
-                    and_(Meeting.host_id == user.id, Meeting.status == "ended"),
+                    and_(Meeting.host_id == user.id, Meeting.status.in_(("scheduled", "ended"))),
                     joined,
                 ),
                 Meeting.start_time <= utcnow(),
@@ -163,7 +163,7 @@ def join_meeting(db: Session, user: User, raw_code: str, display_name: str) -> M
                 role="host" if meeting.host_id == user.id else "participant",
             )
         )
-    if meeting.status == "scheduled":
+    if meeting.status == "scheduled" and meeting.host_id == user.id:
         meeting.status = "live"
     db.commit()
     db.refresh(meeting)

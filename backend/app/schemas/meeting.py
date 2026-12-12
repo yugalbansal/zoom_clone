@@ -1,6 +1,8 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.models.meeting import Meeting
 from app.models.user import User
@@ -11,14 +13,14 @@ class InstantMeetingRequest(BaseModel):
 
 
 class ScheduleMeetingRequest(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     description: str = Field(default="", max_length=2000)
     start_time: datetime
     duration_minutes: int = Field(default=30, ge=5, le=1440)
 
 
 class JoinMeetingRequest(BaseModel):
-    display_name: str = Field(min_length=1, max_length=120)
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
 class MeetingResponse(BaseModel):

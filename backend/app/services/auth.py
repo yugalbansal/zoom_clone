@@ -33,7 +33,7 @@ def login(db: Session, payload: LoginRequest) -> User:
     user = get_user_by_email(db, payload.email)
     # Same message either way so the endpoint does not reveal which
     # emails are registered.
-    if user is None or not verify_password(payload.password, user.password_hash):
+    if user is None or user.password_hash == "!" or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
     return user
 

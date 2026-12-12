@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends, status
+from uuid import uuid4
+
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
+from app.core.security import get_current_user, set_auth_cookie, user_id_from_token
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.meeting import (
@@ -13,6 +15,7 @@ from app.schemas.meeting import (
     meeting_to_response,
 )
 from app.services import meetings as meeting_service
+from app.services.auth import DEMO_EMAIL
 
 router = APIRouter(prefix="/api/meetings", tags=["meetings"])
 
@@ -66,6 +69,37 @@ def join(
 ):
     meeting = meeting_service.join_meeting(db, current_user, code, payload.display_name)
     return meeting_to_response(meeting, current_user)
+
+
+@router.post("/{code}/invite-join", response_model=MeetingResponse)
+def join_from_invite(
+    code: str,
+    payload: JoinMeetingRequest,
+    response: Response,
+    access_token: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+):
+    meeting = meeting_service.get_meeting_by_code(db, code)
+    if meeting.status == "ended":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
+
+    user_id = user_id_from_token(access_token)
+    user = db.get(User, user_id) if user_id is not None else None
+    guest = user is None or user.email == DEMO_EMAIL
+    if guest:
+        # Invite visitors must never inherit the shared demo host's identity.
+        user = User(
+            name=payload.display_name,
+            email=f"{uuid4().hex}@guest.invalid",
+            password_hash="!",
+        )
+        db.add(user)
+        db.flush()
+
+    joined = meeting_service.join_meeting(db, user, meeting.meeting_code, payload.display_name)
+    if guest:
+        set_auth_cookie(response, user)
+    return meeting_to_response(joined, user)
 
 
 @router.post("/{code}/leave", response_model=MeetingResponse)

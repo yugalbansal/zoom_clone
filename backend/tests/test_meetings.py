@@ -67,6 +67,43 @@ def test_join_rejects_malformed_code(demo_client):
     assert response.status_code == 400
 
 
+def test_invite_does_not_inherit_demo_host_identity(demo_client):
+    meeting = demo_client.post("/api/meetings/instant", json={}).json()
+    code = meeting["meeting_code"]
+    path = f"/api/meetings/{code}"
+
+    assert demo_client.post(f"{path}/invite-join", json={"display_name": "   "}).status_code == 422
+    assert demo_client.get("/api/auth/me").json()["is_demo"] is True
+
+    joined = demo_client.post(f"{path}/invite-join", json={"display_name": "Guest Reviewer"})
+    assert joined.status_code == 200
+    assert joined.json()["is_host"] is False
+    guest = demo_client.get("/api/auth/me").json()
+    assert guest["id"] != meeting["host_id"]
+    assert guest["name"] == "Guest Reviewer"
+
+    rejoined = demo_client.post(f"{path}/invite-join", json={"display_name": "Guest Reviewer"})
+    assert rejoined.status_code == 200
+    assert demo_client.get("/api/auth/me").json()["id"] == guest["id"]
+    assert demo_client.post(f"{path}/leave").json()["status"] == "live"
+
+
+def test_guest_join_keeps_future_meeting_upcoming(demo_client):
+    start = datetime.now(timezone.utc) + timedelta(days=1)
+    scheduled = demo_client.post(
+        "/api/meetings/schedule",
+        json={"title": "Upcoming review", "start_time": start.isoformat()},
+    ).json()
+    code = scheduled["meeting_code"]
+    joined = demo_client.post(
+        f"/api/meetings/{code}/invite-join", json={"display_name": "Early Guest"}
+    )
+    assert joined.status_code == 200
+    assert joined.json()["status"] == "scheduled"
+    demo_client.post("/api/auth/demo")
+    assert code in [item["meeting_code"] for item in demo_client.get("/api/meetings/upcoming").json()]
+
+
 def test_join_records_participant_and_leave_ends_for_host(demo_client):
     code = demo_client.post("/api/meetings/instant", json={}).json()["meeting_code"]
 
