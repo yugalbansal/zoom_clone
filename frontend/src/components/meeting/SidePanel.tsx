@@ -1,24 +1,27 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { MessagesSquare, File, Smile, Pencil, Ellipsis, MicOff, Send,  UserX, VideoOff, X } from "lucide-react";
+import { MessagesSquare, File, Smile, Pencil, Ellipsis, MicOff, Send, Hand, UserX, VideoOff, X } from "lucide-react";
 import type { ChatMessage, RoomParticipant } from "@/lib/types";
 
 interface SidePanelProps {
   kind: "participants" | "chat";
   participants: RoomParticipant[];
+  waitingParticipants: RoomParticipant[];
   messages: ChatMessage[];
   onSendMessage: (text: string) => void;
   isHost: boolean;
+  chatEnabled: boolean;
   onMuteAll: () => void;
   onRemoveParticipant: (peerId: string) => void;
+  onAdmitParticipant: (peerId: string) => void;
   onClose: () => void;
   onInvite: () => void;
   onMore: () => void;
   meetingTitle: string;
 }
 
-export default function SidePanel({ kind, participants, messages, onSendMessage, isHost, onMuteAll, onRemoveParticipant, onClose, onInvite, onMore, meetingTitle }: SidePanelProps) {
+export default function SidePanel({ kind, participants, waitingParticipants, messages, onSendMessage, isHost, chatEnabled, onMuteAll, onRemoveParticipant, onAdmitParticipant, onClose, onInvite, onMore, meetingTitle }: SidePanelProps) {
   const [draft, setDraft] = useState("");
 
   const [tip, setTip] = useState(false);
@@ -43,9 +46,11 @@ export default function SidePanel({ kind, participants, messages, onSendMessage,
 
       {kind === "participants" ? <>
         <ul className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          {isHost && waitingParticipants.map(participant => <li key={participant.peerId} className="flex min-h-10 items-center gap-3 border-b border-white/[0.04] py-2"><span className="min-w-0 flex-1 truncate text-sm">{participant.displayName} <span className="text-xs text-white/50">(Waiting)</span></span><button type="button" onClick={() => onAdmitParticipant(participant.peerId)} className="rounded-full bg-zoom-room-blue px-3 py-1 text-xs">Admit</button><button type="button" onClick={() => onRemoveParticipant(participant.peerId)} className="rounded px-2 py-1 text-xs text-white/70">Remove</button></li>)}
           {participants.map(participant => <li key={participant.peerId} className="group flex min-h-10 items-center gap-3 border-b border-white/[0.04] py-2">
             <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-zoom-room-avatar-muted text-sm font-semibold text-white">{participant.displayName.slice(0, 1).toUpperCase()}</span>
             <span className="min-w-0 flex-1 truncate text-sm">{participant.displayName}{participant.isSelf ? ` (${participant.role === "host" ? "Host, me" : "me"})` : ""}</span>
+            {participant.handRaised && <Hand size={15} className="text-amber-300" aria-label="Hand raised" />}
             {participant.muted && <MicOff size={16} className="text-zoom-room-red" aria-label="Muted" />}
             {participant.videoOff && <VideoOff size={16} className="text-zoom-room-red" aria-label="Video off" />}
             {isHost && !participant.isSelf && <button type="button" onClick={() => onRemoveParticipant(participant.peerId)} aria-label={`Remove ${participant.displayName}`} title="Remove" className="rounded p-1 text-white/70 hover:bg-white/10 hover:text-white"><UserX size={17} aria-hidden /></button>}
@@ -68,9 +73,10 @@ export default function SidePanel({ kind, participants, messages, onSendMessage,
           <div className="shrink-0 border-t border-zoom-room-divider">
             <div className="flex h-7 items-center justify-center bg-zoom-room-panel-secondary text-xs text-zoom-room-copy-muted">♙ Who can see your messages?</div>
             <div className="px-2 pt-2 text-xs text-white/65">to: <span className="rounded-full bg-zoom-schedule-action px-3 py-1 text-white">Meeting Group Chat</span></div>
+            {!chatEnabled && <p className="px-3 pt-3 text-xs text-white/50">The host has turned off meeting chat.</p>}
             <form onSubmit={send} className="p-2">
-              <textarea rows={4} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Type message here ..." className="w-full resize-none bg-transparent px-1 py-2 text-sm text-white outline-none placeholder:text-white/70" />
-              <div className="flex items-center justify-between text-white/55"><div className="flex gap-3"><button type="button" aria-label="Format message"><Pencil size={14}/></button><button type="button" aria-label="Attach file"><File size={14}/></button><button type="button" aria-label="Emoji"><Smile size={14}/></button><button type="button" aria-label="More message options">···</button></div><button type="submit" aria-label="Send message" disabled={!draft.trim()} className="rounded bg-zoom-room-divider p-1.5 text-white disabled:opacity-40"><Send size={15} aria-hidden /></button></div>
+              <textarea rows={4} disabled={!chatEnabled} value={draft} onChange={event => setDraft(event.target.value)} placeholder={chatEnabled ? "Type message here ..." : "Chat is disabled"} className="w-full resize-none bg-transparent px-1 py-2 text-sm text-white outline-none placeholder:text-white/70 disabled:cursor-not-allowed" />
+              <div className="flex items-center justify-between text-white/55"><div className="flex gap-3"><button type="button" disabled={!chatEnabled} aria-label="Format message"><Pencil size={14}/></button><button type="button" disabled={!chatEnabled} aria-label="Attach file"><File size={14}/></button><button type="button" disabled={!chatEnabled} aria-label="Emoji"><Smile size={14}/></button><button type="button" disabled={!chatEnabled} aria-label="More message options">···</button></div><button type="submit" aria-label="Send message" disabled={!chatEnabled || !draft.trim()} className="rounded bg-zoom-room-divider p-1.5 text-white disabled:opacity-40"><Send size={15} aria-hidden /></button></div>
             </form>
           </div>
         </div>

@@ -9,15 +9,15 @@ const permissions = [
 ] as const;
 const sections = [["Zoom AI", Sparkles], ["Share", MonitorUp], ["My Notes", NotebookPen], ["Captions", Captions]] as const;
 
-export default function HostTools({ open, onClose, onMuteAll }: { open: boolean; onClose: () => void; onMuteAll: () => void }) {
+export default function HostTools({ open, onClose, onMuteAll, waitingRoom, locked, chatEnabled, onToggleWaitingRoom, onToggleLocked, onToggleChat }: { open: boolean; onClose: () => void; onMuteAll: () => void; waitingRoom: boolean; locked: boolean; chatEnabled: boolean; onToggleWaitingRoom: (enabled: boolean) => void; onToggleLocked: (enabled: boolean) => void; onToggleChat: (enabled: boolean) => void }) {
   const [page, setPage] = useState("Host tools");
   const [values, setValues] = useState<Record<string, boolean>>({});
   const [selections, setSelections] = useState<Record<string, string>>({});
   if (!open) return null;
 
-  function toggle(label: string, initial = true, icon?: React.ReactNode) {
-    const checked = values[label] ?? initial;
-    return <button key={label} role="switch" aria-checked={checked} onClick={() => setValues(v => ({ ...v, [label]: !checked }))} className="flex min-h-[37px] w-full items-center gap-2 py-2 text-left">
+  function toggle(label: string, initial = true, icon?: React.ReactNode, onChange?: (enabled: boolean) => void) {
+    const checked = onChange ? initial : values[label] ?? initial;
+    return <button key={label} role="switch" aria-checked={checked} onClick={() => { if (!onChange) setValues(v => ({ ...v, [label]: !checked })); onChange?.(!checked); }} className="flex min-h-[37px] w-full items-center gap-2 py-2 text-left">
       {icon}<span className="flex-1">{label}</span><span className={`flex h-5 w-9 shrink-0 items-center rounded-full px-0.5 ${checked ? "justify-end bg-zoom-room-blue" : "bg-gray-600"}`}><span className="size-4 rounded-full bg-white" /></span>
     </button>;
   }
@@ -34,9 +34,9 @@ export default function HostTools({ open, onClose, onMuteAll }: { open: boolean;
       {page}<button aria-label="Close host tools" className="absolute right-0" onClick={() => { setPage("Host tools"); onClose(); }}><X size={18}/></button>
     </header>
     {page === "Host tools" && <>
-      <p className="py-2 text-zoom-room-copy-muted">Meeting controls</p>{toggle("Waiting room", false)}{toggle("Lock meeting", false)}{navigation("Advanced")}
+      <p className="py-2 text-zoom-room-copy-muted">Meeting controls</p>{toggle("Waiting room", waitingRoom, undefined, onToggleWaitingRoom)}{toggle("Lock meeting", locked, undefined, onToggleLocked)}{navigation("Advanced")}
       <div className="flex items-center justify-between border-t border-zoom-room-divider py-2 text-zoom-room-copy-muted">Participant permissions<button className="rounded-md border border-gray-500 px-2 text-xs leading-5 text-white" onClick={() => setValues(v => ({ ...v, ...Object.fromEntries(permissions.map(([label]) => [label, false])) }))}>Turn all off</button></div>
-      {permissions.map(([label, Icon]) => toggle(label, true, <Icon size={14}/>))}
+      {permissions.map(([label, Icon]) => label === "Chat" ? toggle(label, chatEnabled, <Icon size={14}/>, onToggleChat) : <button key={label} disabled title="This permission is not available in the browser meeting" className="flex min-h-[37px] w-full cursor-not-allowed items-center gap-2 py-2 text-left opacity-50"><Icon size={14}/><span className="flex-1">{label}</span><span className="h-5 w-9 rounded-full bg-zoom-room-blue"/></button>)}
       {sections.map(([label, Icon]) => navigation(label, <Icon size={14}/>))}
     </>}
     {page === "Share" && <><p className="py-2 text-zoom-room-copy-muted">Screen</p>{toggle("Share screen")}{select("How many participants can share at a time", ["One participant can share at a time", "Multiple participants can share simultaneously"])}{select("Who can override sharing", ["Host Only", "All Participants"], "screen")}<p className="border-t border-zoom-room-divider py-3 text-zoom-room-copy-muted">Whiteboards</p>{toggle("Share whiteboard")}{select("Who can override sharing", ["Host Only", "All Participants"], "whiteboard")}{select("Who can initiate new whiteboard", ["All Participants", "Host Only"])}</>}

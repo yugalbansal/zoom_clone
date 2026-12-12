@@ -3,7 +3,8 @@
 import Image from "next/image";
 import type { ReactNode } from "react";
 import Link from "@/components/LocalLink";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { Bell, CalendarDays, ChevronDown, Contact, Ellipsis, Home, MessageSquare, Search, Settings } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 
@@ -15,7 +16,10 @@ const items = [
 ];
 
 export default function WorkplaceShell({ active, children }: { active: string; children: ReactNode }) {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname();
+  useEffect(() => { if (!loading && !user) router.replace(`/login?next=${encodeURIComponent(pathname)}`); }, [loading, user, pathname, router]);
   const [moreOpen, setMoreOpen] = useState(false);
   const initials = user?.name.trim().split(/\s+/).slice(0, 2).map(p => p[0]).join("").toUpperCase() ?? "DU";
   return <div className="flex h-dvh min-h-[600px] flex-col overflow-hidden bg-zoom-work-bg text-zoom-work-ink">

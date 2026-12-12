@@ -32,7 +32,7 @@ export default function JoinMeetingModal({ onClose }: { onClose: () => void }) {
       // Joining here validates the meeting exists before we navigate,
       // so the user sees the error in the modal, not on a blank room page.
       await api.joinMeeting(code, displayName.trim());
-      sessionStorage.setItem("displayName", displayName.trim());
+      sessionStorage.setItem(`meeting-entry:${code}`, JSON.stringify({ name: displayName.trim(), videoOff: true, muted: true }));
       router.push(`/meeting/${code}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not join the meeting.");
