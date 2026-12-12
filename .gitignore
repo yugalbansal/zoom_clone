@@ -7,6 +7,7 @@ __pycache__/
 
 # Build output
 .next/
+.next-dev/
 out/
 dist/
 build/
