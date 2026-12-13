@@ -42,6 +42,21 @@ def connect(client: TestClient, code: str, name: str):
     return client.websocket_connect(f"/api/ws/meetings/{code}?display_name={name}")
 
 
+def receive_until(ws, *types: str, limit: int = 20):
+    """Read until a message of one of ``types`` arrives.
+
+    Join order between two sockets is not deterministic under load:
+    a peer-joined (or a late welcome) can interleave with the message
+    a test is waiting for. Tests that care about a specific message
+    drain presence noise instead of assuming exact sequencing.
+    """
+    for _ in range(limit):
+        message = ws.receive_json()
+        if message.get("type") in types:
+            return message
+    raise AssertionError(f"no message of type {types} within {limit} frames")
+
+
 def test_websocket_rejects_unauthenticated(client, room):
     _host, _guest, code = room
     anonymous = TestClient(app)
@@ -239,6 +254,14 @@ def test_waiting_room_admission_is_enforced_and_broadcast(room):
             assert waiting_notice["type"] == "peer-waiting"
             waiting_peer_id = waiting_notice["peer"]["peer_id"]
 
+            # Anything a waiting peer sends is refused with a coded
+            # error, so the client does not banner it over the waiting
+            # screen (and the banner cannot outlive admission).
+            guest_ws.send_json({"type": "chat", "text": "let me in"})
+            refusal = guest_ws.receive_json()
+            assert refusal["type"] == "error"
+            assert refusal["code"] == "waiting"
+
             host_ws.send_json(
                 {"type": "admit-participant", "peer_id": waiting_peer_id}
             )
@@ -275,6 +298,25 @@ def test_host_remove_disconnects_guest(room):
     rejoin = guest.post(f"/api/meetings/{code}/join", json={"display_name": "Guest User"})
     assert rejoin.status_code == 403
     assert "removed" in rejoin.json()["detail"]
+
+
+def test_host_end_tells_everyone_the_reason(room):
+    host, guest, code = room
+    with connect(host, code, "Host User") as host_ws, connect(
+        guest, code, "Guest User"
+    ) as guest_ws:
+        host_ws.receive_json()
+        guest_ws.receive_json()
+        host_ws.receive_json()
+        assert host.post(f"/api/meetings/{code}/end").status_code == 200
+        ended = guest_ws.receive_json()
+        assert ended["type"] == "meeting-ended"
+        # The exit screen explains why: the host ended it, as opposed
+        # to a disconnect or an idle timeout.
+        assert ended["reason"] == "host-ended"
+        with pytest.raises(WebSocketDisconnect) as exc:
+            guest_ws.receive_json()
+        assert exc.value.code == 4409
 
 
 def test_waiting_room_notifies_host_with_peer(room):

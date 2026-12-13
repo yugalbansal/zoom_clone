@@ -532,12 +532,13 @@ def test_cohost_cannot_mute_owner_or_move_owner_or_persist_settings(room):
     with connect(host, code, "Host User") as host_ws, connect(
         guest, code, "Guest User"
     ) as guest_ws, connect(third, code, "Third User") as third_ws:
-        host_welcome = host_ws.receive_json()
-        guest_welcome = guest_ws.receive_json()
-        host_ws.receive_json()
-        third_welcome = third_ws.receive_json()
-        host_ws.receive_json()
-        guest_ws.receive_json()
+        host_welcome = _drain_until(host_ws, "welcome")
+        guest_welcome = _drain_until(guest_ws, "welcome")
+        third_welcome = _drain_until(third_ws, "welcome")
+        # Flush join-order presence noise from every queue.
+        host_ws.send_json({"type": "chat", "text": "sync"})
+        for ws in (host_ws, guest_ws, third_ws):
+            _drain_until(ws, "chat")
 
         host_ws.send_json({"type": "make-host", "peer_id": guest_welcome["peer_id"]})
         _drain_until(guest_ws, "role-changed")
@@ -560,6 +561,7 @@ def test_cohost_cannot_mute_owner_or_move_owner_or_persist_settings(room):
                     third_welcome["peer_id"]: 1,
                     guest_welcome["peer_id"]: 0,
                 },
+                "options": {"auto_move": True},
             }
         )
         state = _drain_until(host_ws, "breakouts")
@@ -589,12 +591,13 @@ def test_revoke_cohost_demotes_every_tab(room):
     with connect(host, code, "Host User") as host_ws, connect(
         guest, code, "Guest User"
     ) as tab_one, connect(guest, code, "Guest User") as tab_two:
-        host_ws.receive_json()
-        first = tab_one.receive_json()
-        host_ws.receive_json()
-        tab_two.receive_json()
-        host_ws.receive_json()
-        tab_one.receive_json()
+        _drain_until(host_ws, "welcome")
+        first = _drain_until(tab_one, "welcome")
+        _drain_until(tab_two, "welcome")
+        # Flush join-order presence noise from every queue.
+        host_ws.send_json({"type": "chat", "text": "sync"})
+        for ws in (host_ws, tab_one, tab_two):
+            _drain_until(ws, "chat")
 
         host_ws.send_json({"type": "make-host", "peer_id": first["peer_id"]})
         _drain_until(tab_two, "role-changed")
@@ -605,17 +608,32 @@ def test_revoke_cohost_demotes_every_tab(room):
         assert "host" in error["message"].lower()
 
 
-def test_whiteboard_opener_cannot_draw_when_permission_off(room):
+def test_participant_cannot_open_whiteboard_until_host_allows(room):
     host, guest, code = room
     with connect(host, code, "Host User") as host_ws, connect(
         guest, code, "Guest User"
     ) as guest_ws:
-        host_ws.receive_json()
-        guest_ws.receive_json()
-        host_ws.receive_json()
-        # Opening the board needs share permission only; drawing stays off.
+        _drain_until(host_ws, "welcome")
+        _drain_until(guest_ws, "welcome")
+        host_ws.send_json({"type": "chat", "text": "sync"})
+        _drain_until(host_ws, "chat")
+        _drain_until(guest_ws, "chat")
+        # Opening a whiteboard forces it onto everyone's screen, so a
+        # participant cannot start one by default.
         guest_ws.send_json({"type": "whiteboard-share", "enabled": True})
-        host_ws.receive_json()
+        error = _drain_until(guest_ws, "error")
+        assert "host" in error["message"].lower()
+        # The host may allow participants to initiate whiteboards; even
+        # then, drawing stays a separate permission.
+        host_ws.send_json(
+            {"type": "permissions", "permissions": {"whiteboard_share": True}}
+        )
+        _drain_until(host_ws, "permissions")
+        _drain_until(guest_ws, "permissions")
+        guest_ws.send_json({"type": "whiteboard-share", "enabled": True})
+        opened = _drain_until(host_ws, "whiteboard-share")
+        assert opened["enabled"] is True
+        _drain_until(guest_ws, "whiteboard-share")
         guest_ws.send_json(
             {
                 "type": "whiteboard-stroke",
@@ -628,30 +646,49 @@ def test_whiteboard_opener_cannot_draw_when_permission_off(room):
         assert _drain_until(guest_ws, "error")["type"] == "error"
 
 
+def test_cohost_can_open_whiteboard(room):
+    host, guest, code = room
+    with connect(host, code, "Host User") as host_ws, connect(
+        guest, code, "Guest User"
+    ) as guest_ws:
+        host_ws.receive_json()
+        guest_welcome = guest_ws.receive_json()
+        host_ws.receive_json()
+        host_ws.send_json({"type": "make-host", "peer_id": guest_welcome["peer_id"]})
+        _drain_until(host_ws, "role-changed")
+        _drain_until(guest_ws, "role-changed")
+        _drain_until(guest_ws, "waiting-list")
+        guest_ws.send_json({"type": "whiteboard-share", "enabled": True})
+        opened = _drain_until(host_ws, "whiteboard-share")
+        assert opened["enabled"] is True
+        assert opened["peer_id"] == guest_welcome["peer_id"]
+
+
 def test_breakout_media_state_does_not_leak_across_groups(room):
     host, guest, third, code = _three_peer_room(room)
     with connect(host, code, "Host User") as host_ws, connect(
         guest, code, "Guest User"
     ) as guest_ws, connect(third, code, "Third User") as third_ws:
-        host_ws.receive_json()
-        guest_welcome = guest_ws.receive_json()
-        host_ws.receive_json()
-        third_ws.receive_json()
-        host_ws.receive_json()
-        guest_ws.receive_json()
+        _drain_until(host_ws, "welcome")
+        guest_welcome = _drain_until(guest_ws, "welcome")
+        _drain_until(host_ws, "peer-joined")
+        _drain_until(third_ws, "welcome")
+        _drain_until(host_ws, "peer-joined")
         host_ws.send_json(
             {
                 "type": "breakout-open",
                 "rooms": ["Room 1"],
                 "assignments": {guest_welcome["peer_id"]: 1},
+                "options": {"auto_move": True},
             }
         )
         for ws in (host_ws, guest_ws, third_ws):
             _drain_until(ws, "breakouts")
         third_ws.send_json({"type": "media-state", "muted": True, "video_off": False})
-        assert host_ws.receive_json()["type"] == "media-state"
+        assert _drain_until(host_ws, "media-state")["type"] == "media-state"
         # The breakout peer's next message is its own chat echo, proving
-        # the media-state never crossed groups.
+        # the media-state never crossed groups. (Raw receive on purpose:
+        # join noise was already flushed by the breakouts drain above.)
         guest_ws.send_json({"type": "chat", "text": "room one"})
         assert guest_ws.receive_json()["type"] == "chat"
 

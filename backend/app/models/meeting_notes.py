@@ -32,6 +32,28 @@ class MeetingNote(Base):
     meeting = relationship("Meeting")
 
 
+class MeetingChatMessage(Base):
+    """A chat message kept because the host enabled auto-saving chats.
+
+    Without that setting, in-meeting chat is relayed in memory only
+    and nothing is stored.
+    """
+
+    __tablename__ = "meeting_chat_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(
+        ForeignKey("meetings.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    display_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    audience: Mapped[str] = mapped_column(String(20), default="everyone", nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
 class MeetingFeedback(Base):
     __tablename__ = "meeting_feedback"
     __table_args__ = (

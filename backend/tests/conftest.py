@@ -21,13 +21,21 @@ def reset_rate_limits():
     # The limiter is intentionally process local; isolate independent test
     # cases so one test's login attempts do not exhaust another's bucket.
     from app.core import ratelimit, security
+    from app.core.config import get_settings
     from app.services import signaling
 
     ratelimit._hits.clear()
     security._revoked_tokens.clear()
     signaling.registry._rooms.clear()
     signaling.registry._removed.clear()
+    # Heartbeat pings would land inside other tests' strict message
+    # sequences; keep them out of the way except in the idle-policy
+    # tests, which shorten the timers themselves.
+    settings = get_settings()
+    original_ping = settings.ws_ping_seconds
+    settings.ws_ping_seconds = 3600
     yield
+    settings.ws_ping_seconds = original_ping
     ratelimit._hits.clear()
     security._revoked_tokens.clear()
     signaling.registry._rooms.clear()

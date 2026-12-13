@@ -24,7 +24,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.ratelimit import check_rate_limit
-from app.core.security import get_current_user, is_guest_user
+from app.core.security import get_account_user, get_current_user, is_guest_user
+from app.services.turn_usage import usage_summary
 from app.db.database import get_db
 from app.models import User
 from app.models.meeting import Meeting
@@ -141,3 +142,16 @@ def ice_servers(
             )
     relays = turn_servers(user.id)
     return {"ice_servers": STUN_SERVERS + relays, "relay": bool(relays)}
+
+
+@router.get("/usage")
+def usage(
+    _user: User = Depends(get_account_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """This month's TURN relay estimate, summed from client reports.
+
+    The TURN provider's own dashboard remains authoritative; this is
+    the number the Settings page shows next to the free allowance.
+    """
+    return usage_summary(db)

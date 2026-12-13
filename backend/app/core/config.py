@@ -39,6 +39,32 @@ class Settings(BaseSettings):
     turn_secret: str = ""
     turn_username: str = ""
     turn_credential: str = ""
+    # Seconds of warning before breakout rooms return everyone to the
+    # main session (Zoom counts down from 60).
+    breakout_close_seconds: float = 60.0
+    # How long a dropped (not deliberately left) participant may
+    # reconnect to a locked meeting before the lock applies to them.
+    reconnect_grace_seconds: float = 120.0
+    # Liveness and idle-meeting policy, mirroring Zoom: the server
+    # pings every ws_ping_seconds; a peer silent for ws_silence_seconds
+    # counts as dropped. A meeting with no activity for
+    # idle_warn_seconds gets a countdown of idle_countdown_seconds
+    # before it ends; one person left alone (after at least two were
+    # admitted) ends it after single_participant_seconds with a
+    # warning single_warn_seconds ahead; no meeting runs past
+    # max_meeting_seconds (warning max_warn_seconds ahead).
+    ws_ping_seconds: float = 25.0
+    ws_silence_seconds: float = 90.0
+    idle_warn_seconds: float = 3300.0
+    idle_countdown_seconds: float = 300.0
+    single_participant_seconds: float = 2400.0
+    single_warn_seconds: float = 300.0
+    max_meeting_seconds: float = 108000.0
+    max_warn_seconds: float = 600.0
+    idle_check_seconds: float = 5.0
+    # Monthly TURN relay allowance shown next to the usage estimate
+    # (ExpressTURN's free plan is 1,000 GB/month).
+    turn_allowance_gb: float = 1000.0
 
     @property
     def cors_origins(self) -> list[str]:

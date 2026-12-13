@@ -36,6 +36,8 @@ CLOSE_BAD_ORIGIN = 4403
 CLOSE_WAITING = 4411
 CLOSE_LOCKED = 4412
 CLOSE_TOO_MANY_CONNECTIONS = 4413
+# The peer stopped answering heartbeats and counts as dropped.
+CLOSE_SILENT = 4414
 
 # How long the room survives the owner disconnecting (a refresh
 # reconnects well inside this) before the meeting ends itself.
@@ -190,6 +192,33 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         if not is_owner and meeting_is_removed(db, meeting, user):
             await websocket.close(code=CLOSE_REMOVED)
             return
+        # A dropped connection reconnects straight to the socket (the
+        # client retries the WebSocket without a fresh REST join). The
+        # drop closed their participant row, so reopen it when the
+        # reconnect is inside the grace window, the row was admitted,
+        # and the passcode has not rotated since.
+        in_grace = signaling.registry.drop_within_grace(
+            meeting_code, user.id, get_settings().reconnect_grace_seconds
+        )
+        if row is None and in_grace and meeting.status == "live":
+            latest = db.scalar(
+                select(Participant)
+                .where(
+                    Participant.meeting_id == meeting.id,
+                    Participant.user_id == user.id,
+                )
+                .order_by(Participant.id.desc())
+            )
+            from app.services.meetings import _passcode_fingerprint
+
+            if (
+                latest is not None
+                and latest.admission == "admitted"
+                and latest.passcode_hash == _passcode_fingerprint(meeting)
+            ):
+                latest.left_at = None
+                row = latest
+                db.commit()
         # The REST join validates passcodes and schedule policy. Require its
         # active participant record here too, so a direct WebSocket handshake
         # cannot bypass those checks with only a meeting ID and account cookie.
@@ -199,13 +228,13 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         if meeting.type == "scheduled" and meeting.status == "scheduled":
             await websocket.close(code=CLOSE_WAITING)
             return
-        if locked and role != "host" and not any(
+        if locked and role != "host" and not in_grace and not any(
             p.user_id == user.id for p in signaling.registry.peers(meeting_code)
         ):
             await websocket.close(code=CLOSE_LOCKED)
             return
         admission = "admitted"
-        if role != "host":
+        if role != "host" and not in_grace:
             if row is not None and row.admission == "waiting":
                 admission = "waiting"
             elif waiting_enabled and meeting.status == "live":
@@ -265,17 +294,89 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
         owner=is_owner,
     )
     existing = signaling.registry.join(meeting_code, peer)
+    if peer.admission == "admitted":
+        signaling.registry.clear_drop(meeting_code, user.id)
+        joined_room_now = signaling.registry.room(meeting_code)
+        if joined_room_now is not None:
+            now = signaling.time.monotonic()
+            if joined_room_now.live_since is None:
+                joined_room_now.live_since = now
+            joined_room_now.last_activity_at = now
+            # Track the peak here too: a peer who joins and leaves
+            # between monitor ticks still counts toward "at least two
+            # were admitted" for the single-participant policy.
+            joined_room_now.peak_admitted = max(
+                joined_room_now.peak_admitted,
+                sum(1 for p in joined_room_now.peers.values() if p.admission == "admitted"),
+            )
+            if joined_room_now.monitor_task is None or joined_room_now.monitor_task.done():
+                joined_room_now.monitor_task = asyncio.create_task(
+                    _room_monitor(meeting_code, meeting_id)
+                )
+    # A reconnecting participant keeps their raised hand, queue place
+    # and feedback instead of silently starting over.
+    joined_room = signaling.registry.room(meeting_code)
+    if joined_room is not None and peer.admission == "admitted":
+        saved = joined_room.user_feedback_state.get(user.id)
+        if saved:
+            peer.hand_raised = bool(saved.get("hand_raised"))
+            peer.hand_order = saved.get("hand_order")
+            peer.feedback = saved.get("feedback")
+        # A breakout invitation survives a dropped connection.
+        peer.assigned_group = joined_room.user_assignments.get(user.id)
     if peer.role == "host" and peer.admission == "admitted":
         _cancel_auto_end(meeting_code)
     if not existing:
         # First connection creates the room: apply the feature defaults
-        # the host chose when scheduling (notes / AI summary / questions).
+        # the host chose when scheduling (notes / AI summary / questions)
+        # plus the host's settings policies for this meeting.
         room = signaling.registry.room(meeting_code)
         if room is not None:
             room.permissions.update(room_feature_defaults)
             room.waiting_room_enabled = waiting_enabled
             room.locked = locked
             room.chat_enabled = chat_enabled
+            from app.services import settings as settings_service
+
+            host_settings = settings_service.settings_for_user_id(db, meeting.host_id)
+            room.permissions["share_screen"] = host_settings["screen_share_who"] == "all"
+            room.permissions["share_takeover_all"] = (
+                host_settings["screen_share_takeover"] == "all"
+            )
+            room.permissions["rename_self"] = bool(host_settings["rename_self_default"])
+            room.permissions["rename_participants"] = bool(host_settings["rename_participants"])
+            room.permissions["whiteboard_share"] = bool(host_settings["whiteboard_share_default"])
+            room.permissions["whiteboard"] = bool(host_settings["whiteboard_draw_default"])
+            room.chat_with = host_settings["chat_with"]
+            room.auto_save_chat = bool(host_settings["auto_save_chat"])
+            room.reactions_enabled = bool(host_settings["reactions_enabled"])
+            room.reactions_allowed = (
+                list(host_settings["reactions_selected"])
+                if host_settings["reactions_emoji_set"] == "selected"
+                else []
+            )
+            room.breakout_enabled = bool(host_settings["breakout_enabled"])
+            room.ai_questions_who = host_settings["ai_questions_who"]
+            room.ai_summary_share = host_settings["ai_summary_share"]
+            room.feedback_enabled = bool(host_settings["feedback_survey"])
+            room.inactivity_opt_out = bool(host_settings["inactivity_opt_out"])
+            room.cohost_manage_features = bool(host_settings["cohost_manage_features"])
+            room.ai_participants_can_request = bool(host_settings["ai_participants_can_request"])
+            # Restore the persisted board so a restarted meeting keeps
+            # its drawing (strokes carry their breakout group tag).
+            from app.models.whiteboard import MeetingWhiteboard
+
+            for board in db.scalars(
+                select(MeetingWhiteboard).where(MeetingWhiteboard.meeting_id == meeting.id)
+            ):
+                try:
+                    strokes = json.loads(board.strokes_json or "[]")
+                except (TypeError, ValueError):
+                    strokes = []
+                if isinstance(strokes, list):
+                    room.whiteboard.extend(
+                        stroke for stroke in strokes if isinstance(stroke, dict)
+                    )
     admitted_existing = [
         p
         for p in existing
@@ -296,6 +397,9 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
             "role": peer.role,
             "owner": peer.owner,
             "admission": peer.admission,
+            "hand_raised": peer.hand_raised,
+            "hand_order": peer.hand_order,
+            "feedback": peer.feedback,
             "chat_enabled": chat_enabled,
             "waiting_room": waiting_enabled,
             "locked": locked,
@@ -330,9 +434,30 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
 
     removed = False
     malformed = 0
+    settings = get_settings()
     try:
         while True:
-            raw_text = await websocket.receive_text()
+            # Liveness: ping on a timer and treat a peer that has sent
+            # nothing (not even a pong) for the silence limit as
+            # dropped. Without this a sleeping laptop leaves a
+            # half-open socket the server never notices, and the
+            # meeting (and its owner auto-end) hangs forever.
+            try:
+                raw_text = await asyncio.wait_for(
+                    websocket.receive_text(), timeout=settings.ws_ping_seconds
+                )
+            except asyncio.TimeoutError:
+                if signaling.time.monotonic() - peer.last_seen > settings.ws_silence_seconds:
+                    # Close explicitly: just returning from the handler
+                    # leaves the client hanging on a half-open socket.
+                    try:
+                        await websocket.close(code=CLOSE_SILENT)
+                    except Exception:
+                        pass
+                    break
+                await signaling.send(peer, {"type": "ping"})
+                continue
+            peer.last_seen = signaling.time.monotonic()
             if len(raw_text) > signaling.MAX_FRAME_BYTES:
                 await signaling.send(
                     peer, {"type": "error", "message": "Message too large"}
@@ -361,6 +486,7 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
                     peer, {"type": "error", "message": "Too many messages; slow down"}
                 )
                 continue
+            await _note_activity(meeting_code, peer, message)
             removed = await _handle_message(meeting_code, meeting_id, peer, message)
             if removed:
                 break
@@ -407,24 +533,35 @@ async def meeting_socket(websocket: WebSocket, code: str) -> None:
             if not still_present:
                 from app.services.meetings import mark_disconnected
 
+                # A dropped connection earns reconnect grace in a
+                # locked meeting; a deliberate Leave closed the row
+                # over REST first, so an already-closed row means no
+                # grace. Removed users never earn it either.
                 with SessionLocal() as db:
+                    row = db.scalar(
+                        select(Participant).where(
+                            Participant.meeting_id == meeting_id,
+                            Participant.user_id == peer.user_id,
+                            Participant.left_at.is_(None),
+                        )
+                    )
+                    if (
+                        row is not None
+                        and peer.admission == "admitted"
+                        and not signaling.registry.is_removed(meeting_code, peer.user_id)
+                    ):
+                        signaling.registry.record_drop(meeting_code, peer.user_id)
+                    else:
+                        signaling.registry.clear_drop(meeting_code, peer.user_id)
                     mark_disconnected(db, meeting_id, peer.user_id)
 
 
-async def _auto_end_meeting(meeting_code: str, meeting_id: int) -> None:
-    """End a meeting whose owner disconnected and never came back."""
-    try:
-        await asyncio.sleep(HOST_DISCONNECT_GRACE_SECONDS)
-    except asyncio.CancelledError:
-        return
-    finally:
-        _pending_auto_end.pop(meeting_code, None)
-    if any(p.role == "host" for p in signaling.registry.peers(meeting_code)):
-        return
+async def _end_meeting_now(meeting_code: str, meeting_id: int, reason: str) -> None:
+    """End a meeting server-side and tell everyone why."""
     with SessionLocal() as db:
         meeting = db.get(Meeting, meeting_id)
         # The id and code must still agree: never end a different
-        # meeting than the one whose owner disconnected.
+        # meeting than the one the policy fired for.
         if meeting is None or meeting.meeting_code != meeting_code or meeting.status == "ended":
             return
         meeting.status = "ended"
@@ -437,11 +574,133 @@ async def _auto_end_meeting(meeting_code: str, meeting_id: int) -> None:
             participant.left_at = utcnow()
         db.commit()
     for peer in signaling.registry.peers(meeting_code):
-        await signaling.send(peer, {"type": "meeting-ended"})
+        await signaling.send(peer, {"type": "meeting-ended", "reason": reason})
         try:
             await peer.websocket.close(code=CLOSE_MEETING_ENDED)
         except Exception:
             pass
+    signaling.registry.forget_meeting(meeting_code)
+
+
+async def _auto_end_meeting(meeting_code: str, meeting_id: int) -> None:
+    """End a meeting whose owner disconnected and never came back."""
+    try:
+        await asyncio.sleep(HOST_DISCONNECT_GRACE_SECONDS)
+    except asyncio.CancelledError:
+        return
+    finally:
+        _pending_auto_end.pop(meeting_code, None)
+    if any(p.role == "host" for p in signaling.registry.peers(meeting_code)):
+        return
+    await _end_meeting_now(meeting_code, meeting_id, "host-disconnected")
+
+
+# Message types that count as someone doing something in the meeting.
+# Media relay and liveness traffic deliberately do not: a forgotten
+# meeting keeps relaying keepalives while nobody is there.
+_ACTIVITY_EXEMPT = {"offer", "answer", "ice-candidate", "pong", "activity", "turn-usage", "idle-extend"}
+
+
+async def _note_activity(meeting_code: str, peer: signaling.Peer, message: dict) -> None:
+    if peer.admission != "admitted":
+        return
+    message_type = message["type"]
+    active = message_type not in _ACTIVITY_EXEMPT or (
+        message_type == "activity" and (message.get("interacted") or message.get("speaking"))
+    )
+    if not active:
+        return
+    room = signaling.registry.room(meeting_code)
+    if room is None:
+        return
+    room.last_activity_at = signaling.time.monotonic()
+    if room.idle_warned:
+        room.idle_warned = False
+        room.idle_deadline = None
+        await signaling.broadcast(meeting_code, {"type": "idle-cancelled"})
+
+
+async def _room_monitor(meeting_code: str, meeting_id: int) -> None:
+    """Enforce Zoom's idle policies for one live room.
+
+    - No activity for the warn period: everyone gets a countdown
+      popup; activity (or Extend) cancels it, expiry ends the
+      meeting as "idle".
+    - One person left after at least two were admitted: a timer with
+      a warning near the end; a join resets it; expiry ends as
+      "single".
+    - A hard maximum duration with an advance warning ("max-duration").
+    """
+    settings = get_settings()
+    while True:
+        await asyncio.sleep(settings.idle_check_seconds)
+        room = signaling.registry.room(meeting_code)
+        if room is None or not room.peers:
+            return
+        now = signaling.time.monotonic()
+        admitted = [p for p in room.peers.values() if p.admission == "admitted"]
+        room.peak_admitted = max(room.peak_admitted, len(admitted))
+
+        # Maximum duration.
+        if room.live_since is not None:
+            elapsed = now - room.live_since
+            if elapsed >= settings.max_meeting_seconds:
+                await _end_meeting_now(meeting_code, meeting_id, "max-duration")
+                return
+            if not room.max_warned and elapsed >= settings.max_meeting_seconds - settings.max_warn_seconds:
+                room.max_warned = True
+                await signaling.broadcast(
+                    meeting_code,
+                    {
+                        "type": "max-warning",
+                        "ends_at": signaling.time.time()
+                        + (settings.max_meeting_seconds - elapsed),
+                    },
+                )
+
+        # The host can opt out of automatic inactivity ending in
+        # settings; the 30-hour cap above still applies.
+        if room.inactivity_opt_out:
+            room.last_activity_at = now
+            room.single_since = None
+            continue
+
+        # Single remaining participant.
+        if len(admitted) == 1 and room.peak_admitted >= 2:
+            if room.single_since is None:
+                room.single_since = now
+            remaining = settings.single_participant_seconds - (now - room.single_since)
+            if remaining <= 0:
+                await _end_meeting_now(meeting_code, meeting_id, "single")
+                return
+            if not room.single_warned and remaining <= settings.single_warn_seconds:
+                room.single_warned = True
+                await signaling.broadcast(
+                    meeting_code,
+                    {"type": "single-warning", "ends_at": signaling.time.time() + remaining},
+                )
+        elif room.single_since is not None:
+            room.single_since = None
+            room.single_warned = False
+            await signaling.broadcast(meeting_code, {"type": "single-cancelled"})
+
+        # Inactivity.
+        idle_for = now - room.last_activity_at
+        if room.idle_warned:
+            if room.idle_deadline is not None and now >= room.idle_deadline:
+                await _end_meeting_now(meeting_code, meeting_id, "idle")
+                return
+        elif idle_for >= settings.idle_warn_seconds:
+            room.idle_warned = True
+            room.idle_deadline = now + settings.idle_countdown_seconds
+            await signaling.broadcast(
+                meeting_code,
+                {
+                    "type": "idle-warning",
+                    "seconds": settings.idle_countdown_seconds,
+                    "ends_at": signaling.time.time() + settings.idle_countdown_seconds,
+                },
+            )
 
 
 async def _handle_message(
@@ -452,9 +711,55 @@ async def _handle_message(
 
     # Waiting peers may not signal, chat, or claim media state. The only
     # useful thing they can do is wait (and leave by closing the tab).
+    # Liveness and usage reports are accepted from everyone, including
+    # waiting peers (their pongs keep the socket provably alive).
+    if message_type in ("pong", "activity"):
+        return False
+    if message_type == "turn-usage":
+        if peer.admission == "admitted" and message["bytes"] > 0:
+            from app.services.turn_usage import record_relay_bytes
+
+            with SessionLocal() as db:
+                record_relay_bytes(db, message["bytes"])
+        return False
+    if message_type == "idle-extend":
+        if peer.admission == "admitted":
+            room = signaling.registry.room(meeting_code)
+            if room is not None:
+                room.last_activity_at = signaling.time.monotonic()
+                if room.idle_warned:
+                    room.idle_warned = False
+                    room.idle_deadline = None
+                    await signaling.broadcast(meeting_code, {"type": "idle-cancelled"})
+                # Only a host extends the single-participant timer.
+                if peer.role == "host" and room.single_since is not None:
+                    room.single_since = signaling.time.monotonic()
+                    room.single_warned = False
+                    await signaling.broadcast(meeting_code, {"type": "single-cancelled"})
+        return False
+
     if peer.admission == "waiting":
+        # Coded so the client can tell this apart from real errors: the
+        # waiting screen already says this, and a banner repeating it
+        # used to survive admission and follow the user into the room.
         await signaling.send(
-            peer, {"type": "error", "message": "You are in the waiting room"}
+            peer,
+            {"type": "error", "code": "waiting", "message": "You are in the waiting room"},
+        )
+        return False
+
+    if message_type == "quality":
+        target = signaling.registry.get(meeting_code, message["to"])
+        if (
+            target is None
+            or target.peer_id == peer.peer_id
+            or target.admission != "admitted"
+            or target.group != peer.group
+        ):
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        await signaling.send(
+            target, {"type": "quality", "from": peer.peer_id, "level": message["level"]}
         )
         return False
 
@@ -492,28 +797,102 @@ async def _handle_message(
                 peer, {"type": "error", "message": "Chat is turned off for this meeting"}
             )
             return False
-        await signaling.broadcast(
-            meeting_code,
-            signaling.chat_message(peer, message["text"]),
-            group=peer.group,
-        )
+        chat_event = signaling.chat_message(peer, message["text"])
+        # Host setting "chat with: host only" — participant messages go
+        # to the hosts (and back to the sender), never to everyone.
+        if room is not None and room.chat_with == "host_only" and peer.role != "host":
+            chat_event["audience"] = "host"
+            await signaling.send(peer, chat_event)
+            for other in signaling.registry.peers(meeting_code):
+                if other.role == "host" and other.admission == "admitted":
+                    await signaling.send(other, chat_event)
+        else:
+            await signaling.broadcast(meeting_code, chat_event, group=peer.group)
+        # Host setting "auto-saving chats": persist the message so it
+        # can be read after the meeting (membership-gated endpoint).
+        if room is not None and room.auto_save_chat:
+            from app.models.meeting_notes import MeetingChatMessage
+
+            with SessionLocal() as db:
+                db.add(
+                    MeetingChatMessage(
+                        meeting_id=meeting_id,
+                        user_id=peer.user_id,
+                        display_name=peer.display_name,
+                        text=message["text"].strip(),
+                        audience=chat_event.get("audience", "everyone"),
+                    )
+                )
+                db.commit()
         return False
 
     if message_type == "raise-hand":
+        room = signaling.registry.room(meeting_code)
         peer.hand_raised = message["raised"]
+        if peer.hand_raised:
+            # Queue position in raise order, so the host can call on
+            # people in the order they signalled.
+            if room is not None:
+                room.hand_counter += 1
+                peer.hand_order = room.hand_counter
+        else:
+            peer.hand_order = None
+        _remember_feedback_state(meeting_code, peer)
+        # The sender is included so their own queue position and toggle
+        # reconcile with the server's view.
         await signaling.broadcast(
             meeting_code,
             {
                 "type": "hand-raised",
                 "peer_id": peer.peer_id,
+                "display_name": peer.display_name,
                 "raised": peer.hand_raised,
+                "hand_order": peer.hand_order,
             },
-            exclude_peer_id=peer.peer_id,
             group=peer.group,
         )
         return False
 
+    if message_type == "feedback":
+        peer.feedback = message.get("feedback")
+        _remember_feedback_state(meeting_code, peer)
+        await signaling.broadcast(
+            meeting_code,
+            {
+                "type": "feedback",
+                "peer_id": peer.peer_id,
+                "feedback": peer.feedback,
+            },
+            group=peer.group,
+        )
+        return False
+
+    if message_type == "ai-request":
+        # A participant asks the host to start AI summary/questions
+        # (host setting: participants can request AI start).
+        room = signaling.registry.room(meeting_code)
+        if room is not None and not room.ai_participants_can_request:
+            await signaling.send(peer, {"type": "error", "message": "The host has not enabled AI requests"})
+            return False
+        for other in signaling.registry.peers(meeting_code):
+            if other.role == "host" and other.admission == "admitted":
+                await signaling.send(
+                    other,
+                    {"type": "ai-requested", "peer_id": peer.peer_id, "display_name": peer.display_name},
+                )
+        await signaling.send(peer, {"type": "ai-request-sent"})
+        return False
+
     if message_type == "reaction":
+        room = signaling.registry.room(meeting_code)
+        if room is not None and not room.reactions_enabled:
+            await signaling.send(peer, {"type": "error", "message": "Reactions are turned off for this meeting"})
+            return False
+        if room is not None and room.reactions_allowed and message["emoji"] not in room.reactions_allowed:
+            await signaling.send(peer, {"type": "error", "message": "That reaction is not available in this meeting"})
+            return False
+        peer.reaction_emoji = message["emoji"]
+        peer.reaction_until = signaling.time.monotonic() + signaling.REACTION_SECONDS
         await signaling.broadcast(
             meeting_code,
             {
@@ -521,6 +900,7 @@ async def _handle_message(
                 "peer_id": peer.peer_id,
                 "display_name": peer.display_name,
                 "emoji": message["emoji"],
+                "at": int(signaling.time.time() * 1000),
             },
             exclude_peer_id=peer.peer_id,
             group=peer.group,
@@ -531,8 +911,12 @@ async def _handle_message(
         permissions = _permissions(meeting_code)
         if peer.role != "host":
             if peer.muted and not message["muted"] and not permissions["unmute_self"]:
-                await signaling.send(peer, {"type": "force-mute", "message": "The host has disabled unmuting"})
-                return False
+                # A host Ask to Unmute grants one unmute even while
+                # self-unmuting is disabled, as in Zoom.
+                if not peer.unmute_allowed_once:
+                    await signaling.send(peer, {"type": "force-mute", "message": "The host has disabled unmuting"})
+                    return False
+                peer.unmute_allowed_once = False
             if peer.video_off and not message["video_off"] and not permissions["start_video"]:
                 await signaling.send(peer, {"type": "force-video-off", "message": "The host has disabled starting video"})
                 return False
@@ -587,6 +971,7 @@ async def _handle_message(
             # Clear only this session's strokes; another breakout room's
             # board is not this peer's to erase.
             room.whiteboard = [s for s in room.whiteboard if s.get("group", 0) != peer.group]
+            _persist_whiteboard(meeting_id, room)
             await signaling.broadcast(
                 meeting_code,
                 {"type": "whiteboard-clear", "by": peer.display_name},
@@ -605,6 +990,7 @@ async def _handle_message(
         room.whiteboard.append(stroke)
         # Keep memory bounded: the oldest strokes go first.
         del room.whiteboard[: max(0, len(room.whiteboard) - signaling.MAX_WHITEBOARD_STROKES)]
+        _persist_whiteboard(meeting_id, room)
         await signaling.broadcast(
             meeting_code,
             {"type": "whiteboard-stroke", "stroke": stroke},
@@ -619,8 +1005,11 @@ async def _handle_message(
             return False
         enabled = bool(message["enabled"])
         if enabled:
-            if peer.role != "host" and not room.permissions["share_screen"]:
-                await signaling.send(peer, {"type": "error", "message": "The host has disabled sharing"})
+            # Opening a whiteboard puts it on everyone's screen, so it is
+            # a host action unless the host allowed participants to
+            # initiate whiteboards. Enforced here, not just in the UI.
+            if peer.role != "host" and not room.permissions["whiteboard_share"]:
+                await signaling.send(peer, {"type": "error", "message": "Only the host can share a whiteboard"})
                 return False
             room.whiteboard_open_by = peer.peer_id
         else:
@@ -648,6 +1037,9 @@ async def _handle_message(
             return False
         if target.peer_id != peer.peer_id and peer.role != "host":
             await signaling.send(peer, {"type": "error", "message": "Only the host can do that"})
+            return False
+        if target.peer_id != peer.peer_id and not _permissions(meeting_code)["rename_participants"]:
+            await signaling.send(peer, {"type": "error", "message": "Renaming participants is turned off in the host's settings"})
             return False
         # Same owner protection as mute/remove/co-host changes: a co-host
         # may rename participants, never the meeting owner or a host.
@@ -679,13 +1071,14 @@ async def _handle_message(
                 if p.sharing and p.peer_id != peer.peer_id and p.group == peer.group
             ]
             if others and not permissions["share_multiple"]:
-                if peer.role != "host":
+                if peer.role != "host" and not permissions["share_takeover_all"]:
                     await signaling.send(
                         peer,
                         {"type": "share-denied", "message": f"You cannot share while {others[0].display_name} is sharing"},
                     )
                     return False
-                # The host overrides the current sharer.
+                # The host (or, when the host allows it, any participant)
+                # overrides the current sharer.
                 for other in others:
                     other.sharing = False
                     await signaling.send(other, {"type": "stop-share", "message": f"{peer.display_name} started sharing"})
@@ -710,12 +1103,21 @@ async def _handle_message(
         if room is None or group > len(room.breakouts):
             await signaling.send(peer, {"type": "error", "message": "That breakout room is closed"})
             return False
-        # Participants may only return to the main session themselves; the
-        # host may visit any open room.
-        if peer.role != "host" and group != 0:
-            await signaling.send(peer, {"type": "error", "message": "Only the host can do that"})
-            return False
-        peer.group = group
+        if peer.role != "host":
+            # Joining a room needs an assignment (the invitation) or the
+            # host's allow-choose option; returning to main needs the
+            # allow-return option or an active closing countdown. The
+            # host may visit any open room at any time.
+            if group > 0 and peer.assigned_group != group and not room.breakout_options["allow_choose"]:
+                await signaling.send(peer, {"type": "error", "message": "You have not been assigned to that room"})
+                return False
+            if group == 0 and peer.group != 0 and not room.breakout_options["allow_return"] and room.breakout_closing_ends_at is None:
+                await signaling.send(peer, {"type": "error", "message": "The host has not allowed returning to the main session"})
+                return False
+        await _move_peer_to_group(meeting_code, peer, group)
+        if group > 0:
+            peer.assigned_group = group
+            room.user_assignments[peer.user_id] = group
         await _broadcast_breakouts(meeting_code)
         return False
 
@@ -732,7 +1134,7 @@ async def _handle_message(
     if message_type in ("make-host", "revoke-host") and not peer.owner:
         await signaling.send(peer, {"type": "error", "message": "Only the host can change co-hosts"})
         return False
-    if message_type in ("mute-participant", "remove-participant", "ask-start-video", "revoke-host"):
+    if message_type in ("mute-participant", "remove-participant", "ask-start-video", "revoke-host", "lower-hand", "ask-unmute", "breakout-assign"):
         maybe_host = signaling.registry.get(meeting_code, message["peer_id"])
         if maybe_host is not None and maybe_host.role == "host" and not peer.owner:
             await signaling.send(peer, {"type": "error", "message": "Co-hosts cannot do that to the host"})
@@ -762,6 +1164,55 @@ async def _handle_message(
             await signaling.send(peer, {"type": "error", "message": "Peer not found"})
             return False
         await signaling.send(target, {"type": "ask-start-video", "from_name": peer.display_name})
+        return False
+
+    if message_type == "ask-unmute":
+        target = _target(meeting_code, message["peer_id"], peer)
+        if target is None:
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        target.unmute_allowed_once = True
+        await signaling.send(target, {"type": "ask-unmute", "from_name": peer.display_name})
+        return False
+
+    if message_type == "lower-hand":
+        target = _target(meeting_code, message["peer_id"], peer)
+        if target is None:
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        target.hand_raised = False
+        target.hand_order = None
+        _remember_feedback_state(meeting_code, target)
+        await signaling.send(target, {"type": "hand-lowered", "from_name": peer.display_name})
+        await signaling.broadcast(
+            meeting_code,
+            {
+                "type": "hand-raised",
+                "peer_id": target.peer_id,
+                "display_name": target.display_name,
+                "raised": False,
+                "hand_order": None,
+            },
+            group=target.group,
+        )
+        return False
+
+    if message_type == "clear-feedback":
+        # Clears hands, non-verbal feedback and reactions in the host's
+        # current session (main or one breakout room), like Zoom's
+        # Clear All Feedback.
+        for other in signaling.registry.peers(meeting_code):
+            if other.admission != "admitted" or other.group != peer.group:
+                continue
+            other.hand_raised = False
+            other.hand_order = None
+            other.feedback = None
+            other.reaction_emoji = None
+            other.reaction_until = 0.0
+            _remember_feedback_state(meeting_code, other)
+        await signaling.broadcast(
+            meeting_code, {"type": "feedback-cleared"}, group=peer.group
+        )
         return False
 
     if message_type == "revoke-host":
@@ -825,6 +1276,11 @@ async def _handle_message(
         room = signaling.registry.room(meeting_code)
         if room is None:
             return False
+        # Host setting: co-hosts manage meeting features only when the
+        # host allows participants to manage select features.
+        if not peer.owner and not room.cohost_manage_features:
+            await signaling.send(peer, {"type": "error", "message": "Only the host can change meeting settings"})
+            return False
         room.permissions.update(message["permissions"])
         await signaling.broadcast(
             meeting_code, {"type": "permissions", "permissions": room.permissions}
@@ -835,16 +1291,66 @@ async def _handle_message(
         room = signaling.registry.room(meeting_code)
         if room is None:
             return False
+        if not room.breakout_enabled:
+            await signaling.send(peer, {"type": "error", "message": "Breakout rooms are turned off in your settings"})
+            return False
+        _cancel_breakout_close(room)
+        room.breakout_closing_ends_at = None
         room.breakouts = [name.strip() for name in message["rooms"]]
+        options = {
+            "auto_move": False,
+            "allow_return": True,
+            "allow_choose": False,
+            "auto_return": False,
+        }
+        options.update(message.get("options") or {})
+        room.breakout_options = options
         assignments: dict = message["assignments"]
+        room.user_assignments = {}
         for other in signaling.registry.peers(meeting_code):
             if other.admission != "admitted":
                 continue
             # A co-host cannot move the owner into a breakout room.
             if other.owner and not peer.owner:
-                other.group = 0
-            else:
-                other.group = int(assignments.get(other.peer_id, 0))
+                other.assigned_group = None
+                await _move_peer_to_group(meeting_code, other, 0, notify=False)
+                continue
+            assigned = int(assignments.get(other.peer_id, 0))
+            other.assigned_group = assigned if assigned > 0 else None
+            if other.assigned_group:
+                room.user_assignments[other.user_id] = other.assigned_group
+            # Assignments are invitations: without auto-move the peer
+            # stays where they are until they accept. Opening fresh
+            # rooms sends everyone back to main first.
+            target = assigned if options["auto_move"] else 0
+            await _move_peer_to_group(meeting_code, other, target, notify=False)
+        await _broadcast_breakouts(meeting_code)
+        return False
+
+    if message_type == "breakout-assign":
+        room = signaling.registry.room(meeting_code)
+        if room is None:
+            return False
+        target = _target(meeting_code, message["peer_id"], peer)
+        if target is None:
+            await signaling.send(peer, {"type": "error", "message": "Peer not found"})
+            return False
+        group = message["group"]
+        if group > len(room.breakouts):
+            await signaling.send(peer, {"type": "error", "message": "That breakout room is closed"})
+            return False
+        if group == 0:
+            # Moving someone back to the main session takes effect now.
+            target.assigned_group = None
+            room.user_assignments.pop(target.user_id, None)
+            await _move_peer_to_group(meeting_code, target, 0)
+        else:
+            # Move-to sends a fresh invitation (or moves at once when
+            # the host opened with auto-move).
+            target.assigned_group = group
+            room.user_assignments[target.user_id] = group
+            if room.breakout_options["auto_move"]:
+                await _move_peer_to_group(meeting_code, target, group)
         await _broadcast_breakouts(meeting_code)
         return False
 
@@ -852,10 +1358,21 @@ async def _handle_message(
         room = signaling.registry.room(meeting_code)
         if room is None:
             return False
-        room.breakouts = []
-        for other in signaling.registry.peers(meeting_code):
-            other.group = 0
+        if room.breakout_options["auto_return"] or room.breakout_closing_ends_at is not None:
+            await _finalize_breakout_close(meeting_code)
+            return False
+        # Zoom warns the rooms and counts down before returning
+        # everyone; a second Close during the countdown is immediate.
+        seconds = get_settings().breakout_close_seconds
+        room.breakout_closing_ends_at = signaling.time.time() + seconds
+        await signaling.broadcast(
+            meeting_code,
+            {"type": "breakout-closing", "ends_at": room.breakout_closing_ends_at},
+        )
         await _broadcast_breakouts(meeting_code)
+        room.breakout_close_task = asyncio.create_task(
+            _breakout_close_later(meeting_code, seconds)
+        )
         return False
 
     if message_type == "breakout-broadcast":
@@ -968,6 +1485,7 @@ async def _handle_message(
         room = signaling.registry.room(meeting_code)
         if room is not None:
             room.cohosts.discard(target.user_id)
+            room.user_feedback_state.pop(target.user_id, None)
         signaling.registry.mark_removed(meeting_code, target.user_id)
         new_passcode = ""
         with SessionLocal() as db:
@@ -1096,9 +1614,48 @@ def _mark_participant_left(meeting_code: str, meeting_id: int, target: signaling
             db.commit()
 
 
+def _remember_feedback_state(meeting_code: str, peer: signaling.Peer) -> None:
+    """Persist hand/feedback per account for reconnect restore."""
+    room = signaling.registry.room(meeting_code)
+    if room is None:
+        return
+    room.user_feedback_state[peer.user_id] = {
+        "hand_raised": peer.hand_raised,
+        "hand_order": peer.hand_order,
+        "feedback": peer.feedback,
+    }
+
+
 def _permissions(meeting_code: str) -> dict:
     room = signaling.registry.room(meeting_code)
     return room.permissions if room else dict(signaling.DEFAULT_PERMISSIONS)
+
+
+def _persist_whiteboard(meeting_id: int, room: signaling.Room) -> None:
+    """Write the room's strokes to the durable per-group board rows."""
+    from app.models.whiteboard import MeetingWhiteboard
+
+    groups: dict[int, list[dict]] = {}
+    for stroke in room.whiteboard:
+        groups.setdefault(int(stroke.get("group", 0)), []).append(stroke)
+    with SessionLocal() as db:
+        existing = {
+            board.group_no: board
+            for board in db.scalars(
+                select(MeetingWhiteboard).where(MeetingWhiteboard.meeting_id == meeting_id)
+            )
+        }
+        for group_no, strokes in groups.items():
+            board = existing.get(group_no)
+            if board is None:
+                board = MeetingWhiteboard(meeting_id=meeting_id, group_no=group_no)
+                db.add(board)
+            board.strokes_json = json.dumps(strokes)
+        # A cleared group leaves an empty board row, not stale strokes.
+        for group_no, board in existing.items():
+            if group_no not in groups:
+                board.strokes_json = "[]"
+        db.commit()
 
 
 def _room_state(meeting_code: str, peer: signaling.Peer) -> dict:
@@ -1117,9 +1674,22 @@ def _room_state(meeting_code: str, peer: signaling.Peer) -> dict:
         # must not leak another room's drawing to a late joiner.
         "whiteboard": [s for s in room.whiteboard if s.get("group", 0) == peer.group],
         "breakouts": room.breakouts,
+        "breakout_options": room.breakout_options,
+        "breakout_closing_ends_at": room.breakout_closing_ends_at,
+        "assigned_group": peer.assigned_group,
         "whiteboard_open_by": room.whiteboard_open_by
         if opener is not None and (opener.group == peer.group or peer.role == "host")
         else None,
+        # Host settings policies the client needs for honest UI gating
+        # (the server enforces each of these independently).
+        "chat_with": room.chat_with,
+        "reactions_enabled": room.reactions_enabled,
+        "reactions_allowed": room.reactions_allowed,
+        "breakout_enabled": room.breakout_enabled,
+        "ai_questions_who": room.ai_questions_who,
+        "ai_summary_share": room.ai_summary_share,
+        "feedback_enabled": room.feedback_enabled,
+        "ai_participants_can_request": room.ai_participants_can_request,
     }
 
 
@@ -1134,18 +1704,77 @@ async def _broadcast_breakouts(meeting_code: str) -> None:
     room = signaling.registry.room(meeting_code)
     if room is None:
         return
+    admitted = [p for p in room.peers.values() if p.admission == "admitted"]
     await signaling.broadcast(
         meeting_code,
         {
             "type": "breakouts",
             "rooms": room.breakouts,
-            "groups": {
-                p.peer_id: p.group
-                for p in room.peers.values()
-                if p.admission == "admitted"
-            },
+            "groups": {p.peer_id: p.group for p in admitted},
+            "assigned": {p.peer_id: p.assigned_group for p in admitted},
+            "options": room.breakout_options,
+            "closing_ends_at": room.breakout_closing_ends_at,
         },
     )
+
+
+async def _move_peer_to_group(
+    meeting_code: str, peer: signaling.Peer, group: int, notify: bool = True
+) -> None:
+    """Move a peer between sessions, telling both rooms about it.
+
+    Bulk moves (opening rooms, the closing countdown finishing) skip
+    the per-peer notices: the breakouts broadcast that follows carries
+    the full group map and clients rebuild from it.
+    """
+    if peer.group == group:
+        return
+    old_group = peer.group
+    peer.group = group
+    if not notify:
+        return
+    await signaling.broadcast(
+        meeting_code,
+        {"type": "peer-left", "peer_id": peer.peer_id},
+        exclude_peer_id=peer.peer_id,
+        group=old_group,
+    )
+    await signaling.broadcast(
+        meeting_code,
+        {"type": "peer-joined", "peer": peer.to_public()},
+        exclude_peer_id=peer.peer_id,
+        group=group,
+        include_hosts=True,
+    )
+
+
+def _cancel_breakout_close(room: signaling.Room) -> None:
+    task = room.breakout_close_task
+    if task is not None and not task.done():
+        task.cancel()
+    room.breakout_close_task = None
+
+
+async def _finalize_breakout_close(meeting_code: str) -> None:
+    room = signaling.registry.room(meeting_code)
+    if room is None:
+        return
+    _cancel_breakout_close(room)
+    room.breakouts = []
+    room.breakout_closing_ends_at = None
+    room.user_assignments = {}
+    for other in signaling.registry.peers(meeting_code):
+        other.assigned_group = None
+        await _move_peer_to_group(meeting_code, other, 0, notify=False)
+    await _broadcast_breakouts(meeting_code)
+
+
+async def _breakout_close_later(meeting_code: str, seconds: float) -> None:
+    try:
+        await asyncio.sleep(seconds)
+    except asyncio.CancelledError:
+        return
+    await _finalize_breakout_close(meeting_code)
 
 
 def _store_display_name(meeting_id: int, target: signaling.Peer) -> None:

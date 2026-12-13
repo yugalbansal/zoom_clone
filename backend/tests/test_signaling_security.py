@@ -11,7 +11,7 @@ from tests.test_signaling import connect, room, signup_client  # noqa: F401  (ro
 
 
 def _open_breakout(host_ws, rooms, assignments, *sockets):
-    host_ws.send_json({"type": "breakout-open", "rooms": rooms, "assignments": assignments})
+    host_ws.send_json({"type": "breakout-open", "rooms": rooms, "assignments": assignments, "options": {"auto_move": True}})
     for ws in sockets:
         message = ws.receive_json()
         assert message["type"] == "breakouts"

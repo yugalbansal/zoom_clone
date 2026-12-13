@@ -31,6 +31,23 @@ CLIENT_MESSAGE_TYPES = {
     "admit-participant",
     "raise-hand",
     "reaction",
+    # Non-verbal feedback (yes/no/slow down/speed up/away) and the host
+    # actions that manage hands and feedback.
+    "feedback",
+    "lower-hand",
+    "clear-feedback",
+    "ask-unmute",
+    # Liveness: the client answers server pings and reports whether
+    # the person is interacting or speaking; idle-extend answers the
+    # inactivity countdown. turn-usage carries relay byte deltas.
+    "pong",
+    "activity",
+    "idle-extend",
+    "turn-usage",
+    # Receiver-driven quality request: "your video is hurting my
+    # connection; pause or lower it for me".
+    "quality",
+    "ai-request",
     "waiting-room",
     "lock-meeting",
     "chat-permission",
@@ -47,6 +64,9 @@ CLIENT_MESSAGE_TYPES = {
     # Host-only controls.
     "mute-participant",
     "ask-start-video",
+    "lower-hand",
+    "clear-feedback",
+    "ask-unmute",
     "make-host",
     "revoke-host",
     "permissions",
@@ -54,6 +74,7 @@ CLIENT_MESSAGE_TYPES = {
     "breakout-close",
     "breakout-broadcast",
     "breakout-join",
+    "breakout-assign",
     # Open or close the shared whiteboard for everyone in the room.
     "whiteboard-share",
 }
@@ -67,12 +88,16 @@ HOST_TYPES = {
     "chat-permission",
     "mute-participant",
     "ask-start-video",
+    "lower-hand",
+    "clear-feedback",
+    "ask-unmute",
     "make-host",
     "revoke-host",
     "permissions",
     "breakout-open",
     "breakout-close",
     "breakout-broadcast",
+    "breakout-assign",
 }
 MAX_CAPTION_LENGTH = 500
 MAX_NAME_LENGTH = 120
@@ -88,9 +113,19 @@ RATE_LIMITS = {
     "chat": (20, 10),
     "caption": (30, 10),
     "whiteboard-stroke": (240, 10),
+    "reaction": (20, 10),
+    "feedback": (20, 10),
+    "raise-hand": (20, 10),
+    "turn-usage": (5, 60),
     "relay": (300, 10),
     "overall": (500, 10),
 }
+# The six meeting-reaction emojis and the persistent non-verbal feedback
+# kinds, matching Zoom's React menu.
+REACTION_EMOJIS = {"👏", "👍", "❤️", "😂", "😮", "🎉"}
+FEEDBACK_KINDS = {"yes", "no", "slow", "speed", "away"}
+# How long an emoji reaction stays on a tile and in the panel.
+REACTION_SECONDS = 10
 # Participant permissions the host can toggle (Host tools > permissions).
 DEFAULT_PERMISSIONS = {
     "unmute_self": True,
@@ -101,10 +136,19 @@ DEFAULT_PERMISSIONS = {
     # As in Zoom, participants view a shared whiteboard; the host lets them
     # draw on it (Host tools > Allow participants to: Whiteboard).
     "whiteboard": False,
+    # Opening a whiteboard forces it onto everyone's screen, so only the
+    # host (or a co-host) may start one unless the host allows all
+    # participants to initiate whiteboards.
+    "whiteboard_share": False,
     "captions": True,
     "notes": True,
     "ai_summary": True,
     "ai_questions": True,
+    # Host may let participants take over an active share (Zoom's
+    # "who can start sharing when someone else is sharing").
+    "share_takeover_all": False,
+    # Host/co-hosts may rename participants.
+    "rename_participants": True,
 }
 # Relayed only to the addressed peer, never broadcast: an offer meant for
 # one peer is meaningless (and a privacy leak) to everyone else.
@@ -121,12 +165,30 @@ class Peer:
     muted: bool = False
     video_off: bool = False
     hand_raised: bool = False
+    # Queue position among raised hands (lower raised earlier), so the
+    # host can call on people in the order they signalled.
+    hand_order: int | None = None
+    # Persistent non-verbal feedback ("yes", "slow", ...), or None.
+    feedback: str | None = None
+    # Current emoji reaction and when it expires (monotonic clock).
+    reaction_emoji: str | None = None
+    reaction_until: float = 0.0
+    # Set by a host's Ask to Unmute: lets this peer unmute once even
+    # when participants may not unmute themselves.
+    unmute_allowed_once: bool = False
+    # Last time (monotonic) anything arrived from this peer; a peer
+    # silent past the configured limit counts as dropped.
+    last_seen: float = field(default_factory=time.monotonic)
     # "admitted" peers are in the room; "waiting" peers hold a socket but
     # receive/send no media or chat until the host admits them.
     admission: str = "admitted"
     # 0 is the main session; 1..N are breakout rooms. WebRTC connections,
     # chat and captions are scoped to peers with the same group.
     group: int = 0
+    # The breakout room the host assigned this peer to. Assignment is
+    # an invitation: the peer joins (group changes) only when they
+    # accept, unless the host opened with auto-move.
+    assigned_group: int | None = None
     sharing: bool = False
     # The meeting's owner (its host account). Co-hosts also have role
     # "host" but owner False, so they cannot demote or remove the owner.
@@ -144,8 +206,14 @@ class Peer:
             "muted": self.muted,
             "video_off": self.video_off,
             "hand_raised": self.hand_raised,
+            "hand_order": self.hand_order,
+            "feedback": self.feedback,
+            "reaction": self.reaction_emoji
+            if self.reaction_until > time.monotonic()
+            else None,
             "admission": self.admission,
             "group": self.group,
+            "assigned_group": self.assigned_group,
             "sharing": self.sharing,
             "owner": self.owner,
         }
@@ -158,6 +226,47 @@ class Room:
     whiteboard: list[dict] = field(default_factory=list)
     # Names of open breakout rooms (index + 1 is the group number).
     breakouts: list[str] = field(default_factory=list)
+    # Host choices at breakout-open, mirroring Zoom's options.
+    breakout_options: dict = field(
+        default_factory=lambda: {
+            "auto_move": False,
+            "allow_return": True,
+            "allow_choose": False,
+            "auto_return": False,
+        }
+    )
+    # Epoch seconds when a closing countdown returns everyone to main.
+    breakout_closing_ends_at: float | None = None
+    breakout_close_task: object = field(default=None, repr=False)
+    # Breakout assignment per account, restored on reconnect so an
+    # invitation (or room place) survives a dropped connection.
+    user_assignments: dict[int, int] = field(default_factory=dict)
+    # Idle-policy bookkeeping (monotonic clock): when the room became
+    # live, when anyone last did something, the largest admitted
+    # headcount seen, and when the room dropped to one person.
+    # Host settings seeded when the room is created (see the WS
+    # handshake); they govern chat audience, reactions, breakouts,
+    # AI audiences and the inactivity policies for this meeting.
+    chat_with: str = "everyone"
+    auto_save_chat: bool = False
+    reactions_enabled: bool = True
+    reactions_allowed: list[str] = field(default_factory=list)
+    breakout_enabled: bool = True
+    ai_questions_who: str = "everyone"
+    ai_summary_share: str = "everyone"
+    feedback_enabled: bool = True
+    inactivity_opt_out: bool = False
+    cohost_manage_features: bool = True
+    ai_participants_can_request: bool = True
+    live_since: float | None = None
+    last_activity_at: float = field(default_factory=time.monotonic)
+    peak_admitted: int = 0
+    single_since: float | None = None
+    idle_warned: bool = False
+    idle_deadline: float | None = None
+    single_warned: bool = False
+    max_warned: bool = False
+    monitor_task: object = field(default=None, repr=False)
     # Accounts made co-host in this live session; they keep the role if
     # their connection drops and comes back.
     cohosts: set[int] = field(default_factory=set)
@@ -169,6 +278,11 @@ class Room:
     waiting_room_enabled: bool | None = None
     locked: bool | None = None
     chat_enabled: bool | None = None
+    # Next raised-hand queue position to hand out.
+    hand_counter: int = 0
+    # Hand/feedback state per account, so a reconnecting participant
+    # keeps their raised hand and queue place instead of starting over.
+    user_feedback_state: dict[int, dict] = field(default_factory=dict)
 
 
 class RoomRegistry:
@@ -180,15 +294,38 @@ class RoomRegistry:
         # survives the room emptying; a removed person cannot rejoin, as in
         # Zoom's default "allow removed participants to rejoin: off".
         self._removed: dict[str, set[int]] = {}
+        # When an admitted participant's connection dropped (monotonic),
+        # keyed by (meeting code, user id). A locked meeting lets them
+        # back in during the reconnect grace window; a deliberate Leave
+        # never records a drop.
+        self._drops: dict[tuple[str, int], float] = {}
 
     def mark_removed(self, meeting_code: str, user_id: int) -> None:
         self._removed.setdefault(meeting_code, set()).add(user_id)
+        self._drops.pop((meeting_code, user_id), None)
+
+    def record_drop(self, meeting_code: str, user_id: int) -> None:
+        self._drops[(meeting_code, user_id)] = time.monotonic()
+
+    def drop_within_grace(self, meeting_code: str, user_id: int, seconds: float) -> bool:
+        dropped_at = self._drops.get((meeting_code, user_id))
+        if dropped_at is None:
+            return False
+        if time.monotonic() - dropped_at > seconds:
+            self._drops.pop((meeting_code, user_id), None)
+            return False
+        return True
+
+    def clear_drop(self, meeting_code: str, user_id: int) -> None:
+        self._drops.pop((meeting_code, user_id), None)
 
     def is_removed(self, meeting_code: str, user_id: int) -> bool:
         return user_id in self._removed.get(meeting_code, set())
 
     def forget_meeting(self, meeting_code: str) -> None:
         self._removed.pop(meeting_code, None)
+        for key in [key for key in self._drops if key[0] == meeting_code]:
+            self._drops.pop(key, None)
 
     def join(self, meeting_code: str, peer: Peer) -> list[Peer]:
         """Add a peer and return the peers who were already present."""
@@ -320,8 +457,27 @@ def validate_client_message(raw: object) -> dict | None:
     if message_type == "raise-hand":
         if not isinstance(raw.get("raised"), bool):
             return None
-    if message_type == "reaction" and raw.get("emoji") not in {"👏", "👍", "❤️", "😂", "🎉", "☝️"}:
+    if message_type == "reaction" and raw.get("emoji") not in REACTION_EMOJIS:
         return None
+    if message_type == "feedback":
+        if raw.get("feedback") is not None and raw.get("feedback") not in FEEDBACK_KINDS:
+            return None
+    if message_type in ("lower-hand", "ask-unmute"):
+        if not isinstance(raw.get("peer_id"), str) or not raw["peer_id"]:
+            return None
+    if message_type == "activity":
+        if not isinstance(raw.get("interacted"), bool) or not isinstance(raw.get("speaking"), bool):
+            return None
+    if message_type == "quality":
+        if not isinstance(raw.get("to"), str) or not raw["to"]:
+            return None
+        if raw.get("level") not in ("ok", "low", "pause"):
+            return None
+    if message_type == "turn-usage":
+        # One minute of relayed media is well under this cap; anything
+        # larger is a broken or hostile client inflating the estimate.
+        if type(raw.get("bytes")) is not int or not 0 <= raw["bytes"] <= 200_000_000:
+            return None
     if message_type in ("waiting-room", "lock-meeting", "chat-permission", "share-state"):
         if not isinstance(raw.get("enabled"), bool):
             return None

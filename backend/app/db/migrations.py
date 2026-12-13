@@ -34,6 +34,9 @@ _COLUMN_ADDS: list[tuple[str, str, str]] = [
     ("meetings", "ai_questions_enabled", "ai_questions_enabled INTEGER NOT NULL DEFAULT 1"),
     ("participants", "admission", "admission VARCHAR(20) NOT NULL DEFAULT 'admitted'"),
     ("participants", "passcode_hash", "passcode_hash VARCHAR(64) NOT NULL DEFAULT ''"),
+    ("meetings", "last_started_at", "last_started_at DATETIME"),
+    ("meetings", "deleted_at", "deleted_at DATETIME"),
+    ("users", "settings_json", "settings_json TEXT NOT NULL DEFAULT ''"),
 ]
 
 

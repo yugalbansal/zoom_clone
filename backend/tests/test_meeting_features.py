@@ -4,13 +4,19 @@ feedback and Bearer-token sessions."""
 from fastapi.testclient import TestClient
 
 from app.main import app
-from tests.test_signaling import connect, room, signup_client  # noqa: F401
+from tests.test_signaling import connect, receive_until, room, signup_client  # noqa: F401
 
 
 def pair(host_ws, guest_ws):
-    host_welcome = host_ws.receive_json()
-    guest_welcome = guest_ws.receive_json()
-    host_ws.receive_json()  # peer-joined
+    host_welcome = receive_until(host_ws, "welcome")
+    guest_welcome = receive_until(guest_ws, "welcome")
+    # Presence noise (peer-joined) lands on whichever socket was
+    # already in the room, and join order is not deterministic. A
+    # sync chat flushes it from both queues: everything queued
+    # before the chat echo is join noise.
+    host_ws.send_json({"type": "chat", "text": "sync"})
+    receive_until(host_ws, "chat")
+    receive_until(guest_ws, "chat")
     return host_welcome, guest_welcome
 
 
@@ -106,21 +112,20 @@ def test_breakout_rooms_assign_and_scope_chat(room):
     with connect(host, code, "Host User") as host_ws, connect(guest, code, "Guest User") as guest_ws:
         _hw, guest_welcome = pair(host_ws, guest_ws)
         host_ws.send_json(
-            {"type": "breakout-open", "rooms": ["Room 1"], "assignments": {guest_welcome["peer_id"]: 1}}
+            {"type": "breakout-open", "rooms": ["Room 1"], "assignments": {guest_welcome["peer_id"]: 1}, "options": {"auto_move": True}}
         )
-        update = guest_ws.receive_json()
-        assert update["type"] == "breakouts"
+        update = receive_until(guest_ws, "breakouts")
         assert update["groups"][guest_welcome["peer_id"]] == 1
-        host_ws.receive_json()
+        receive_until(host_ws, "breakouts")
 
         # Chat in the main session does not reach the breakout room.
         host_ws.send_json({"type": "chat", "text": "main only"})
-        assert host_ws.receive_json()["text"] == "main only"
+        assert receive_until(host_ws, "chat")["text"] == "main only"
         host_ws.send_json({"type": "breakout-broadcast", "text": "5 minutes left"})
-        assert guest_ws.receive_json() == {"type": "breakout-message", "from_name": "Host User", "text": "5 minutes left"}
+        assert receive_until(guest_ws, "breakout-message") == {"type": "breakout-message", "from_name": "Host User", "text": "5 minutes left"}
 
         guest_ws.send_json({"type": "breakout-join", "group": 0})
-        assert guest_ws.receive_json()["groups"][guest_welcome["peer_id"]] == 0
+        assert receive_until(guest_ws, "breakouts")["groups"][guest_welcome["peer_id"]] == 0
 
 
 def test_notes_and_feedback_persist(room):
