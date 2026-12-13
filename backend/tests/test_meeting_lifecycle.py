@@ -184,3 +184,44 @@ def test_soft_delete_hides_from_host_keeps_participant_history(client):
     response = _join(guest, code)
     assert response.status_code == 410
     assert "deleted" in response.text
+
+
+def test_stale_live_meeting_is_ended_by_reconciliation(client):
+    """A meeting left "live" by a restart (no room, old activity) is
+    ended at startup reconciliation; a recently active one is not."""
+    from app.models.participant import Participant
+    from app.services.meetings import reconcile_stale_live_meetings
+
+    host = signup_client("stale-host@x.io")
+    stale = _schedule(host, title="Stale")
+    fresh = _schedule(host, title="Fresh")
+    assert _join(host, stale["meeting_code"], "Host").status_code == 200
+    assert _join(host, fresh["meeting_code"], "Host").status_code == 200
+
+    # The stale meeting last saw activity 12 hours ago.
+    with SessionLocal() as db:
+        meeting = db.query(Meeting).filter_by(meeting_code=stale["meeting_code"]).one()
+        meeting.start_time = utcnow() - timedelta(hours=12)
+        meeting.last_started_at = utcnow() - timedelta(hours=12)
+        for participant in db.query(Participant).filter_by(meeting_id=meeting.id):
+            participant.joined_at = utcnow() - timedelta(hours=12)
+        db.commit()
+
+    with SessionLocal() as db:
+        assert reconcile_stale_live_meetings(db) == 1
+
+    with SessionLocal() as db:
+        stale_row = db.query(Meeting).filter_by(meeting_code=stale["meeting_code"]).one()
+        fresh_row = db.query(Meeting).filter_by(meeting_code=fresh["meeting_code"]).one()
+        assert stale_row.status == "ended"
+        assert fresh_row.status == "live"
+        open_rows = (
+            db.query(Participant)
+            .filter_by(meeting_id=stale_row.id, left_at=None)
+            .count()
+        )
+        assert open_rows == 0
+
+    # The dashboard no longer offers it as live/upcoming.
+    upcoming = host.get("/api/meetings/upcoming").json()
+    assert stale["meeting_code"] not in {m["meeting_code"] for m in upcoming}

@@ -800,6 +800,62 @@ def end_meeting(db: Session, user: User, raw_code: str) -> Meeting:
     return meeting
 
 
+def reconcile_stale_live_meetings(
+    db: Session, *, stale_after_minutes: int = 30
+) -> int:
+    """End meetings still marked live after their room is gone.
+
+    Rooms live in process memory, so a restart (deploy, crash) strands
+    meetings whose host never came back: the row says "live" forever
+    and the dashboard offers Join on a meeting nobody is in. A live
+    meeting with no connected peers whose last activity (latest join,
+    last start, scheduled start) is older than the threshold is ended
+    and its open participant rows are closed. Recently active
+    meetings are left alone so participants can reconnect after a
+    restart. Returns how many meetings were ended.
+    """
+    from datetime import timedelta
+
+    from app.services import signaling
+
+    now = utcnow()
+    cutoff = now - timedelta(minutes=stale_after_minutes)
+    ended = 0
+    for meeting in db.scalars(select(Meeting).where(Meeting.status == "live")):
+        if signaling.registry.peers(meeting.meeting_code):
+            continue
+        last_join = db.scalar(
+            select(Participant.joined_at)
+            .where(Participant.meeting_id == meeting.id)
+            .order_by(Participant.joined_at.desc())
+            .limit(1)
+        )
+        # Activity means someone was actually in the meeting: the
+        # latest join or (re)start. created_at is only a fallback for
+        # rows with neither, since a meeting can be created long
+        # before (or after) it runs.
+        activity = [
+            stamp
+            for stamp in (last_join, meeting.last_started_at)
+            if stamp is not None
+        ]
+        last_activity = max(activity) if activity else (meeting.start_time or meeting.created_at)
+        if last_activity > cutoff:
+            continue
+        meeting.status = "ended"
+        for participant in db.scalars(
+            select(Participant).where(
+                Participant.meeting_id == meeting.id, Participant.left_at.is_(None)
+            )
+        ):
+            participant.left_at = last_activity
+        signaling.registry.forget_meeting(meeting.meeting_code)
+        ended += 1
+    if ended:
+        db.commit()
+    return ended
+
+
 def list_active_participants(db: Session, raw_code: str) -> list[Participant]:
     """Admitted participants only — waiting-room rows stay out of the list
     until the host admits them (the host sees them via the WS event)."""

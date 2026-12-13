@@ -56,6 +56,12 @@ async def lifespan(_app: FastAPI):
     with SessionLocal() as db:
         seed_if_empty(db)
         backfill_personal_codes(db)
+        # Rooms are in-memory: a restart strands "live" meetings whose
+        # host never returned. End the stale ones so dashboards stop
+        # offering Join on meetings nobody is in.
+        from app.services.meetings import reconcile_stale_live_meetings
+
+        reconcile_stale_live_meetings(db)
     yield
 
 
