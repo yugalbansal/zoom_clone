@@ -19,7 +19,7 @@ const products: Array<{ label: string; href?: string }> = [
   { label: "Sheets" },
   { label: "Slides" },
   { label: "Tasks" },
-  { label: "Scheduler", href: "/scheduler" },
+  { label: "Scheduler" },
   { label: "Discover More Products" },
 ];
 

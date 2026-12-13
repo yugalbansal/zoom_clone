@@ -41,7 +41,7 @@ function Menu({ label, icon, links }: { label: string; icon?: string; links: { l
 
 const apps = [
   ["Meetings", Video, "/meetings"], ["Chat", MessagesSquare, "/chat"], ["Phone", Phone, ""],
-  ["Mail & Calendar", Mail, "/calendar"], ["Scheduler", CalendarClock, "/scheduler"], ["Whiteboard", Presentation, "/whiteboards"],
+  ["Mail & Calendar", Mail, "/calendar"], ["Scheduler", CalendarClock, null], ["Whiteboard", Presentation, "/whiteboards"],
   ["Clips", PlaySquare, ""], ["Rooms", Monitor, ""], ["Zoom Marketplace", AppWindow, ""],
 ] as const;
 

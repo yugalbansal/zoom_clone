@@ -130,8 +130,8 @@ export default function DashboardPage() {
                 <div className="border-b border-zoom-border py-4 text-center text-sm"><h2 className="font-semibold">Personal Meeting ID</h2>{user?.personal_meeting_formatted ? <p className="mt-0.5 flex items-center justify-center gap-2 text-zoom-grey"><span>{user.personal_meeting_formatted}</span><button type="button" aria-label="Copy Personal Meeting ID" className="text-zoom-blue hover:underline" onClick={async () => { try { await navigator.clipboard.writeText(user.personal_meeting_code); setPmiCopied(true); window.setTimeout(() => setPmiCopied(false), 2000); } catch { setPmiCopied(false); } }}>{pmiCopied ? "Copied" : <Copy size={14} aria-hidden />}</button></p> : <p className="mt-0.5 text-zoom-grey">Not assigned</p>}</div>
                 <h2 className="my-4 text-sm font-semibold">Booking links</h2>
                 <div className="grid grid-cols-3 gap-2">
-                  {[{ icon: CalendarCheck, label: "View links", href: "/scheduler" }, { icon: CalendarPlus, label: "Create page", href: "/scheduler?create=1" }, { icon: CalendarDays, label: "Meeting poll", href: "/scheduler/poll" }].map(({ icon: BookingIcon, label, href }) => (
-                    <Link key={label} href={href} className="grid min-h-[60px] justify-items-center gap-1 rounded-xl border border-zoom-border px-1 py-3 text-center text-xs text-zoom-grey hover:bg-blue-50"><BookingIcon size={16} className="text-zoom-blue" aria-hidden />{label}</Link>
+                  {[{ icon: CalendarCheck, label: "View links" }, { icon: CalendarPlus, label: "Create page" }, { icon: CalendarDays, label: "Meeting poll" }].map(({ icon: BookingIcon, label }) => (
+                    <span key={label} aria-disabled="true" title="Not included in this assessment clone" className="grid min-h-[60px] cursor-not-allowed justify-items-center gap-1 rounded-xl border border-zoom-border px-1 py-3 text-center text-xs text-zoom-grey opacity-50"><BookingIcon size={16} className="text-zoom-blue" aria-hidden />{label}</span>
                   ))}
                 </div>
               </section>

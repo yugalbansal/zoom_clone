@@ -23,7 +23,7 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   sign-in, and account creation. The homepage uses the public December 2026
   Zoom reference layout and locally bundled brand, font, and product assets.
 - **MyHome portal** (`/dashboard`) — Zoom’s two-row web portal header, product
-  rail, account and plan cards, Host/Join/Schedule shortcuts, booking links,
+  rail, account and plan cards, Host/Join/Schedule shortcuts,
   Upcoming and Recent meetings, and portal footer.
 - **Workplace app home** (`/wc/home`) — a separate Workplace app shell with
   Home, Chat, Calendar, Contacts, and Settings navigation; New Meeting, Join,
@@ -113,12 +113,9 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   share a whiteboard with the meeting; everyone else views it and draws
   only with permission. Strokes persist per meeting and breakout group
   in SQLite, so late joiners and the Whiteboards page see the same board.
-- **Breakout rooms** — assignments arrive as invitations (Join / Later),
-  with host options for auto-move, returning to the main room, and
-  letting participants choose a room. The host panel shows who has not
-  joined yet, Move-to sends a fresh invitation, and closing rooms runs
-  a 60-second countdown before everyone returns. Media, chat, reactions
-  and whiteboards are scoped per room, enforced by the server.
+- **Breakout rooms** — outside this assessment clone's scope: the entry
+  stays visible in the room menus but dimmed and inactive, like the
+  other out-of-scope products below.
 - **Weak-network handling** — outgoing video steps down a bitrate and
   resolution ladder as the link degrades (audio first: video pauses
   before voice suffers), receivers can ask senders to pause non-speaker
@@ -137,15 +134,15 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   Meeting, Scheduler, Whiteboard, My Notes, Audio & Video) with search.
   Every control works: meeting defaults are applied by the server when
   meetings are created, in-meeting policies (chat audience, screen-share
-  rules, reactions, removed-participant rejoin, breakout defaults) are
+  rules, reactions, removed-participant rejoin) are
   enforced in the room, and device pickers, join preferences and chimes
   apply immediately.
 - **Summaries and Whiteboards** — `/summaries` opens the AI summary and
   transcript for meetings that have one; `/whiteboards` lists boards
   from your meetings in a read-only viewer. Product entries outside
-  this clone's scope (Recordings, Clips, Canvas and similar) are shown
-  dimmed and inactive, so the portal keeps Zoom's shape without dead
-  links.
+  this clone's scope (Recordings, Clips, Canvas, Scheduler booking
+  pages and similar) are shown dimmed and inactive, so the portal
+  keeps Zoom's shape without dead links.
 - **Add to calendar** — Google Calendar link and `.ics` download for
   scheduled meetings.
 - **Test Audio and Video** (`/test`) and **Support** (`/support`) pages.
@@ -223,9 +220,9 @@ Key choices:
   quality layer that matches their bandwidth and tile size. The
   backend WebSocket (`/api/ws/meetings/{code}`) remains the app plane:
   presence, chat, hand queue, reactions, whiteboard, permissions,
-  waiting room and breakout state. Breakout rooms are separate SFU
-  rooms (`<code>-b<group>`); moving rooms means a fresh token and a
-  reconnect. Rooms live in backend memory, so run a single backend
+  waiting room and breakout state. (Breakout rooms are dimmed in the
+  UI for this assessment; the server-side room scoping remains.)
+  Rooms live in backend memory, so run a single backend
   instance; scaling out would need a shared pub/sub such as Redis.
 - **The backend is the token and control authority for the SFU.**
   `POST /api/rtc/token` mints a short-lived LiveKit access token only
@@ -572,7 +569,7 @@ npm run test:e2e
 The specs cover the landing page, demo sign-in, dashboard actions,
 scheduling, joining by ID and by invite link, a two-browser meeting
 with chat, waiting-room admission, exit screens, the hand queue,
-breakout invitations, settings persistence, the device test page, a
+settings persistence, the device test page, a
 link audit (every navigation link resolves; out-of-scope items are
 dimmed and inactive), and a responsive audit asserting no horizontal
 overflow on any route at six viewport widths. Set `E2E_BASE_URL` to
@@ -828,8 +825,9 @@ origin, because CORS and the WebSocket origin check use it.
   calendar sync requires provider OAuth credentials and is not enabled.
 - Links stay inside the clone: marketing and portal entries that have
   a local page navigate to it, and products outside this clone's scope
-  (Recordings, Clips, Canvas, billing and similar) are shown dimmed and
-  inactive rather than sending reviewers to external sites.
+  (Recordings, Clips, Canvas, billing, Scheduler booking pages,
+  breakout rooms and similar) are shown dimmed and inactive rather
+  than sending reviewers to external sites.
 - The in-memory rate limiter and WebRTC room registry require one backend
   process. Horizontal scaling needs shared rate-limit and signaling state.
 - Captions use the browser's Web Speech API, which Chrome and Edge
