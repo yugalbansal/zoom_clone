@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { UserPlus, Captions, Grid2X2, Presentation, VideoOff, Users, Heart, Hand, MonitorUp, Shield, MessageSquare, Info, LayoutGrid, NotebookPen, Settings, ShieldCheck, Sparkles, X } from "lucide-react";
+import { UserPlus, Captions, Grid2X2, Presentation, VideoOff, Users, Heart, Hand, MonitorUp, Shield, MessageSquare, Info, LayoutGrid, NotebookPen, Settings, ShieldCheck, Sparkles, X, Check, Turtle, Rabbit, Coffee } from "lucide-react";
 import styles from "./room.module.css";
 import HostTools from "@/components/meeting/HostTools";
 import Toolbar from "@/components/meeting/Toolbar";
@@ -29,6 +29,28 @@ type PanelKind = "host" | "participants" | "chat" | "breakout" | "notes" | null;
 type QuickPanel = "info" | "security" | "notes" | "ai" | "client" | "more" | "reactions" | "view" | null;
 
 /** A short two-note chime, like Zoom's waiting-room alert. */
+type ExitKind = "left" | "host-ended" | "removed" | "ended-by-you" | "idle" | "host-disconnected" | "single" | "max-duration";
+
+/** Capture size by device class: phones and data-saver start small. */
+function cameraConstraints(settings?: import("@/lib/settings").UserSettings | null): MediaTrackConstraints {
+  const deviceId = settings?.camera_id ? { deviceId: { exact: settings.camera_id } } : {};
+  if (settings?.data_saver) return { ...deviceId, width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 15, max: 15 } };
+  const smallScreen = typeof window !== "undefined" && window.innerWidth < 768;
+  if (smallScreen) return { ...deviceId, width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 24 } };
+  return { ...deviceId, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } };
+}
+
+const EXIT_COPY: Record<ExitKind, { heading: string; body: string }> = {
+  left: { heading: "You left the meeting", body: "You can rejoin while the meeting is still running, or head back home." },
+  "host-ended": { heading: "The host ended the meeting", body: "The host ended this meeting for everyone." },
+  removed: { heading: "You were removed from the meeting", body: "The host removed you from this meeting." },
+  "ended-by-you": { heading: "You ended the meeting", body: "You ended this meeting for everyone." },
+  idle: { heading: "This meeting ended", body: "The meeting ended because it was inactive." },
+  "host-disconnected": { heading: "This meeting ended", body: "The meeting ended because the host disconnected." },
+  single: { heading: "This meeting ended", body: "The meeting ended because only one person remained." },
+  "max-duration": { heading: "This meeting ended", body: "The meeting reached its maximum duration." },
+};
+
 function playChime() {
   try {
     const AudioContextClass = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -61,6 +83,9 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const [panel, setPanel] = useState<PanelKind>(null);
   const [quickPanel, setQuickPanel] = useState<QuickPanel>(null);
   const [confirmEnd, setConfirmEnd] = useState(false);
+  // Post-meeting screen: leaving, being removed, or the meeting ending
+  // lands here with an explanation instead of an instant redirect home.
+  const [exitState, setExitState] = useState<{ kind: ExitKind; message?: string } | null>(null);
   const [ending, setEnding] = useState(false);
   const [controlsActive, setControlsActive] = useState(true);
   const idleTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -94,12 +119,24 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const [autoNotes, setAutoNotes] = useState(false);
   const [aiQuestions, setAiQuestions] = useState(true);
   const [aiSummary, setAiSummary] = useState(true);
-  const [handRaised, setHandRaised] = useState(false);
   const [layout, setLayout] = useState<"Speaker View" | "Gallery View" | "Multi-speaker View">("Speaker View");
   const [hideSelf, setHideSelf] = useState(false);
   const [hideNonVideo, setHideNonVideo] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  // Notices are toasts: they fade on their own after a few seconds
+  // instead of sitting on screen until dismissed. The timestamp lets
+  // a fresh notice restart the clock.
+  const [noticeState, setNoticeState] = useState<{ text: string; at: number }>({ text: "", at: 0 });
+  const notice = noticeState.text;
+  const setNotice = useCallback((text: string) => setNoticeState({ text, at: Date.now() }), []);
+  useEffect(() => {
+    if (!noticeState.text) return;
+    const at = noticeState.at;
+    const timer = setTimeout(() => {
+      setNoticeState(current => (current.at === at ? { text: "", at: 0 } : current));
+    }, 7000);
+    return () => clearTimeout(timer);
+  }, [noticeState]);
   const [inviteOpen, setInviteOpen] = useState(false);
   // "Joining Meeting…" until the REST join and the meeting socket are both
   // up, like Zoom's web client, instead of dropping the user into a room
@@ -133,8 +170,70 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       const next = { ...current };
       delete next[peerId];
       return next;
-    }), 8000);
+    }), 10000);
   }, []);
+  // Floating reaction stream (bottom-right, over video and share alike).
+  // Every reaction gets its own floating item, so a burst of reactions
+  // stacks instead of overwriting the previous one.
+  const [reactionDisplay, setReactionDisplay] = useState<"full" | "compact" | "hidden">(() => {
+    try { return (localStorage.getItem("zoomclone-reaction-display") as "full" | "compact" | "hidden") || "full"; } catch { return "full"; }
+  });
+  const [handChime, setHandChime] = useState(() => {
+    try { return localStorage.getItem("zoomclone-hand-chime") !== "off"; } catch { return true; }
+  });
+  // Account settings (Settings page) drive the room defaults.
+  const [userSettings, setUserSettings] = useState<import("@/lib/settings").UserSettings | null>(null);
+  const settingsRef = useRef<import("@/lib/settings").UserSettings | null>(null);
+  settingsRef.current = userSettings;
+  const [stageBlurred, setStageBlurred] = useState(false);
+  const [whiteboardPending, setWhiteboardPending] = useState(false);
+  const [aiRequestFrom, setAiRequestFrom] = useState<string | null>(null);
+  const [catchUpDismissed, setCatchUpDismissed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    api.getSettings().then(result => {
+      if (cancelled) return;
+      const loaded = result.settings;
+      setUserSettings(loaded);
+      setReactionDisplay(loaded.reactions_display);
+      setHandChime(loaded.hand_chime);
+      setHideNonVideo(loaded.hide_non_video_default);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+  // Blur the stage while the tab is hidden (Settings > General).
+  useEffect(() => {
+    if (!userSettings?.blur_when_hidden) return;
+    const onVisibility = () => setStageBlurred(document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [userSettings?.blur_when_hidden]);
+  const [streamItems, setStreamItems] = useState<{ id: number; emoji: string; name: string; offset: number }[]>([]);
+  const streamCounter = useRef(0);
+  const reactionDisplayRef = useRef(reactionDisplay);
+  reactionDisplayRef.current = reactionDisplay;
+  const pushReactionStream = useCallback((emoji: string, name: string, bySelf: boolean) => {
+    const mode = reactionDisplayRef.current;
+    if (mode === "hidden" && !bySelf) return;
+    const id = ++streamCounter.current;
+    const offset = (id % 5) * 14;
+    setStreamItems(current => [...current.slice(-24), { id, emoji, name, offset }]);
+    setTimeout(() => setStreamItems(current => current.filter(item => item.id !== id)), mode === "compact" ? 1700 : 4300);
+  }, []);
+  const [handAlert, setHandAlert] = useState<{ peerId: string; name: string } | null>(null);
+  // Breakout invitation: "Later" hides the prompt but the join
+  // affordance stays until the assignment is accepted or withdrawn.
+  const [breakoutInviteDismissed, setBreakoutInviteDismissed] = useState(false);
+  const [closingSeconds, setClosingSeconds] = useState<number | null>(null);
+  // Idle-policy countdowns from the server (epoch ms deadlines).
+  const [idleEndsAt, setIdleEndsAt] = useState<number | null>(null);
+  const [singleEndsAt, setSingleEndsAt] = useState<number | null>(null);
+  const [maxEndsAt, setMaxEndsAt] = useState<number | null>(null);
+  const [countdownNow, setCountdownNow] = useState(Date.now());
+  const [askUnmuteFrom, setAskUnmuteFrom] = useState<string | null>(null);
+  const isHostRef = useRef(false);
+  const handChimeRef = useRef(handChime);
+  handChimeRef.current = handChime;
   const [waitingAlert, setWaitingAlert] = useState<string | null>(null);
   const failedNoticeRef = useRef<Set<string>>(new Set());
   const captionLanguage = typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
@@ -192,47 +291,157 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       roomClosed.current = true;
       streamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
-      setError(message);
+      setExitState({ kind: "removed", message });
     }, []),
-    onMeetingEnded: useCallback(() => {
+    onMeetingEnded: useCallback((reason: string) => {
       roomClosed.current = true;
       streamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
-      router.replace("/wc/home");
-    }, [router]),
-    onError: useCallback((message: string) => setNotice(message), []),
+      const kinds: Record<string, ExitKind> = {
+        "host-ended": "host-ended",
+        "host-disconnected": "host-disconnected",
+        idle: "idle",
+        single: "single",
+        "max-duration": "max-duration",
+      };
+      setExitState({ kind: kinds[reason] ?? "host-ended" });
+    }, []),
+    onLocked: useCallback(() => setError("This meeting is locked. Ask the host to unlock it, then try again."), []),
+    onError: useCallback((message: string, code?: string) => {
+      // The waiting screen already says this; a banner repeating it
+      // used to linger after the host admitted the participant.
+      if (code === "waiting") return;
+      setNotice(message);
+    }, [setNotice]),
     onReactionShown: showReaction,
+    onReaction: useCallback((name: string, emoji: string) => pushReactionStream(emoji, name, false), [pushReactionStream]),
+    onHandRaised: useCallback((peerId: string, raised: boolean, name: string) => {
+      if (!isHostRef.current) return;
+      if (raised) {
+        setHandAlert({ peerId, name });
+        if (handChimeRef.current) playChime();
+      } else {
+        setHandAlert(current => (current?.peerId === peerId ? null : current));
+      }
+    }, []),
+    onHandLowered: useCallback(() => setNotice("The host lowered your hand."), []),
+    onFeedbackCleared: useCallback(() => {
+      setReactions({});
+      setHandAlert(null);
+      setNotice("The host cleared all feedback.");
+    }, []),
+    onAskUnmute: useCallback((fromName: string) => setAskUnmuteFrom(fromName), []),
+    // Anything noticed while waiting is stale once admitted.
+    onAdmitted: useCallback(() => setNotice(""), [setNotice]),
+    onIdleWarning: useCallback((_seconds: number, endsAt: number) => setIdleEndsAt(endsAt), []),
+    onIdleCancelled: useCallback(() => setIdleEndsAt(null), []),
+    onSingleWarning: useCallback((endsAt: number) => setSingleEndsAt(endsAt), []),
+    onSingleCancelled: useCallback(() => setSingleEndsAt(null), []),
+    onMaxWarning: useCallback((endsAt: number) => setMaxEndsAt(endsAt), []),
     onPeerWaiting: useCallback((name: string) => {
       setWaitingAlert(name);
-      playChime();
+      if (settingsRef.current?.waiting_chime !== false) playChime();
     }, []),
+    onAiRequested: useCallback((name: string) => setAiRequestFrom(name), []),
+    onAiRequestSent: useCallback(() => setNotice("AI summary requested. The host can start it from the AI panel."), [setNotice]),
     onWhiteboardShare: useCallback((enabled: boolean, byName: string, bySelf: boolean) => {
-      setWhiteboardOpen(enabled);
+      if (!enabled) {
+        setWhiteboardOpen(false);
+        setWhiteboardPending(false);
+      } else if (bySelf || settingsRef.current?.whiteboard_auto_open) {
+        setWhiteboardOpen(true);
+        setWhiteboardPending(false);
+      } else {
+        // Settings: shared whiteboards open only when the viewer asks.
+        setWhiteboardPending(true);
+      }
       if (!bySelf && byName) setNotice(enabled ? `${byName} started sharing a whiteboard.` : `${byName} stopped sharing the whiteboard.`);
     }, []),
     onCaption: useCallback((peerId: string, name: string, text: string, final: boolean) => addCaption(peerId, name, text, final), [addCaption]),
     onWhiteboardStroke: useCallback((stroke: WhiteboardStroke) => setStrokes(current => [...current, stroke]), []),
     onWhiteboardReset: useCallback((next: WhiteboardStroke[]) => setStrokes(next), []),
-    onShareStopped: useCallback((message: string) => { stopShareRef.current(); setNotice(message); }, []),
-    onForceMute: useCallback((message: string) => { applyMute(true); setNotice(message); }, [applyMute]),
+    onShareStopped: useCallback((message: string) => { stopShareRef.current(); setNotice(message); }, [setNotice]),
+    onForceMute: useCallback((message: string) => { applyMute(true); setNotice(message); }, [applyMute, setNotice]),
     onForceVideoOff: useCallback((message: string) => {
       streamRef.current?.getVideoTracks().forEach(track => (track.enabled = false));
       setVideoOff(true);
       setNotice(message);
-    }, []),
-    onAskStartVideo: useCallback((fromName: string) => setNotice(`${fromName} is asking you to start your video.`), []),
+    }, [setNotice]),
+    onAskStartVideo: useCallback((fromName: string) => setNotice(`${fromName} is asking you to start your video.`), [setNotice]),
     onRenamed: useCallback((name: string) => setDisplayName(name), []),
-    onBreakoutMessage: useCallback((fromName: string, text: string) => setNotice(`Message from ${fromName}: ${text}`), []),
-    onBreakoutMoved: useCallback((_group: number, roomName: string) => { setNotice(`You joined ${roomName}.`); setCaptionLines([]); setMessages([]); }, []),
+    onBreakoutMessage: useCallback((fromName: string, text: string) => setNotice(`Message from ${fromName}: ${text}`), [setNotice]),
+    onBreakoutMoved: useCallback((_group: number, roomName: string) => { setNotice(`You joined ${roomName}.`); setCaptionLines([]); setMessages([]); }, [setNotice]),
     onPasscodeRotated: useCallback((passcode: string, numericPasscode: string, invitePwd: string) => {
       setMeeting(current => current ? { ...current, passcode, numeric_passcode: numericPasscode, invite_pwd: invitePwd, has_passcode: true } : current);
       setNotice("The meeting passcode was changed because a participant was removed. Share the new invite from Meeting information.");
-    }, []),
+    }, [setNotice]),
   });
 
-  // A reconnect issues a fresh peer id with hand down on the server;
-  // mirror that locally so the toolbar cannot desync.
-  useEffect(() => { setHandRaised(false); }, [room.selfPeerId]);
+  useEffect(() => {
+    if (userSettings) room.setDataSaver(userSettings.data_saver);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userSettings?.data_saver]);
+
+  // Hand state lives in the room hook (the server restores it across
+  // reconnects), so the toolbar, More menu and Reactions panel all
+  // read the same toggle.
+  const handRaised = room.selfHandRaised;
+  const toggleHand = useCallback(() => {
+    room.raiseHand(!room.selfHandRaised);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.selfHandRaised, room.raiseHand]);
+
+  // Zoom keyboard shortcuts: Alt+A mute, Alt+V video, Alt+Y hand,
+  // Alt+H chat, Alt+S share.
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (!event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      const key = event.key.toLowerCase();
+      if (key === "y") {
+        event.preventDefault();
+        toggleHand();
+      } else if (key === "a") {
+        event.preventDefault();
+        toggleMuteRef.current();
+      } else if (key === "v") {
+        event.preventDefault();
+        toggleVideoRef.current();
+      } else if (key === "h") {
+        event.preventDefault();
+        setPanel(current => (current === "chat" ? null : "chat"));
+      } else if (key === "s") {
+        event.preventDefault();
+        shareRef.current();
+      }
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [toggleHand]);
+
+  // The host's raised-hand popup dismisses itself.
+  useEffect(() => {
+    if (!handAlert) return;
+    const timer = setTimeout(() => setHandAlert(null), 10000);
+    return () => clearTimeout(timer);
+  }, [handAlert]);
+
+  // A new breakout assignment re-shows the invitation prompt.
+  useEffect(() => { setBreakoutInviteDismissed(false); }, [room.selfAssignedGroup]);
+
+  // Breakout closing countdown (the server returns everyone at zero).
+  const breakoutClosingEndsAt = room.breakoutClosingEndsAt;
+  useEffect(() => {
+    if (!breakoutClosingEndsAt) {
+      setClosingSeconds(null);
+      return;
+    }
+    const tick = () => setClosingSeconds(Math.max(0, Math.ceil((breakoutClosingEndsAt - Date.now()) / 1000)));
+    tick();
+    const timer = setInterval(tick, 500);
+    return () => clearInterval(timer);
+  }, [breakoutClosingEndsAt]);
 
   useEffect(() => {
     if (!joining) return;
@@ -252,6 +461,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
 
   const permissions = room.permissions;
   const isHost = room.selfRole === "host";
+  isHostRef.current = isHost;
   const captions = useCaptions({
     enabled: captionsOn && (isHost || permissions.captions) && room.connected,
     muted,
@@ -266,7 +476,34 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       setCaptionsOn(false);
       setNotice("The host has turned off captions.");
     }
-  }, [captionsOn, isHost, permissions.captions]);
+  }, [captionsOn, isHost, permissions.captions, setNotice]);
+
+  // Settings: captions on by default once connected.
+  const captionsDefaultApplied = useRef(false);
+  useEffect(() => {
+    if (captionsDefaultApplied.current || !userSettings || !room.connected) return;
+    captionsDefaultApplied.current = true;
+    if (userSettings.captions_default && captions.supported && (isHost || permissions.captions)) {
+      setCaptionsOn(true);
+    }
+  }, [userSettings, room.connected, captions.supported, isHost, permissions.captions]);
+
+  // Settings: soft join/leave sounds.
+  const peerCountRef = useRef<number | null>(null);
+  useEffect(() => {
+    const count = room.peers.length;
+    if (peerCountRef.current !== null && count !== peerCountRef.current && settingsRef.current?.join_leave_sounds) {
+      playChime();
+    }
+    peerCountRef.current = count;
+  }, [room.peers.length]);
+
+  // Settings: AI summary auto-starts when the first caption arrives.
+  useEffect(() => {
+    if (userSettings?.ai_summary_auto_start && transcript.length > 0 && !aiStarted) {
+      setAiStarted(true);
+    }
+  }, [userSettings?.ai_summary_auto_start, transcript.length, aiStarted]);
 
   // "Stop Incoming Video": stop rendering every remote camera locally.
   useEffect(() => {
@@ -280,9 +517,63 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       const peer = room.peers.find(item => item.peerId === peerId);
       setNotice(`Couldn't connect audio and video with ${peer?.displayName ?? "a participant"}. ${room.relayAvailable ? "Their network is blocking the call; ask them to try another network." : "This server has no TURN relay configured, which some networks need."}`);
     });
-  }, [room.linkStates, room.peers, room.relayAvailable]);
+  }, [room.linkStates, room.peers, room.relayAvailable, setNotice]);
 
   const activeSpeaker = useActiveSpeaker({ ...room.remoteStreams, [room.selfPeerId ?? "self"]: muted ? null : localStream });
+
+  // Feed the activity heartbeat: speaking counts as meeting activity.
+  const setSpeaking = room.setSpeaking;
+  useEffect(() => {
+    setSpeaking(activeSpeaker === (room.selfPeerId ?? "self") && !muted);
+  }, [activeSpeaker, muted, room.selfPeerId, setSpeaking]);
+  const setActiveSpeaker = room.setActiveSpeaker;
+  useEffect(() => {
+    setActiveSpeaker(activeSpeaker);
+  }, [activeSpeaker, setActiveSpeaker]);
+
+  // One ticker drives every countdown banner.
+  useEffect(() => {
+    if (!idleEndsAt && !singleEndsAt && !maxEndsAt) return;
+    const timer = setInterval(() => setCountdownNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [idleEndsAt, singleEndsAt, maxEndsAt]);
+  const secondsLeft = (endsAt: number | null) => endsAt === null ? null : Math.max(0, Math.ceil((endsAt - countdownNow) / 1000));
+
+  // After speaking with your hand up, Zoom counts down to lower it.
+  // Speaking for a couple of seconds arms the countdown when you stop;
+  // "Keep raised" cancels it for this raise.
+  const [autoLowerIn, setAutoLowerIn] = useState<number | null>(null);
+  const speakingSinceRef = useRef<number | null>(null);
+  const autoLowerDoneRef = useRef(false);
+  useEffect(() => {
+    if (!handRaised || settingsRef.current?.auto_lower_hand === false) {
+      speakingSinceRef.current = null;
+      autoLowerDoneRef.current = false;
+      setAutoLowerIn(null);
+      return;
+    }
+    const speaking = activeSpeaker === (room.selfPeerId ?? "self") && !muted;
+    if (speaking) {
+      speakingSinceRef.current ??= Date.now();
+      return;
+    }
+    if (speakingSinceRef.current && Date.now() - speakingSinceRef.current >= 2000 && !autoLowerDoneRef.current) {
+      setAutoLowerIn(5);
+    }
+    speakingSinceRef.current = null;
+  }, [activeSpeaker, handRaised, muted, room.selfPeerId]);
+  const raiseHand = room.raiseHand;
+  useEffect(() => {
+    if (autoLowerIn === null) return;
+    if (autoLowerIn <= 0) {
+      setAutoLowerIn(null);
+      raiseHand(false);
+      setNotice("Your hand was lowered.");
+      return;
+    }
+    const timer = setTimeout(() => setAutoLowerIn(value => (value === null ? null : value - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [autoLowerIn, raiseHand, setNotice]);
 
   // Join (or rejoin after refresh) once the session is known. The backend
   // de-duplicates active participant rows for the same account.
@@ -307,8 +598,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       return;
     }
     const name = entryRef.current.name || user.name;
-    setMuted(Boolean(entryRef.current.muted));
-    setVideoOff(Boolean(entryRef.current.videoOff));
+    setMuted(Boolean(entryRef.current.muted ?? settingsRef.current?.join_muted));
+    setVideoOff(Boolean(entryRef.current.videoOff ?? settingsRef.current?.join_video_off));
     setDisplayName(name);
     setSharePrompt(Boolean(entryRef.current.shareOnly));
     api
@@ -329,12 +620,18 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     async function startCamera() {
       try {
         const shareOnly = Boolean(entryRef.current.shareOnly);
-        const wantsVideo = !shareOnly && !entryRef.current.videoOff;
+        const joinMuted = Boolean(entryRef.current.muted ?? settingsRef.current?.join_muted);
+        const joinVideoOff = Boolean(entryRef.current.videoOff ?? settingsRef.current?.join_video_off);
+        const wantsVideo = !shareOnly && !joinVideoOff;
+        const audioConstraints: MediaTrackConstraints | boolean = settingsRef.current?.mic_id
+          ? { deviceId: { exact: settingsRef.current.mic_id } }
+          : true;
         // The microphone is always opened (just disabled while muted), so
         // "Unmute" works instantly without a second permission prompt.
         let stream: MediaStream;
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ video: wantsVideo, audio: true });
+          stream = await navigator.mediaDevices.getUserMedia({ video: wantsVideo ? cameraConstraints(settingsRef.current) : false, audio: audioConstraints });
+          stream.getVideoTracks().forEach(track => { track.contentHint = "motion"; });
         } catch (error) {
           if (!wantsVideo) throw error;
           // No camera (or camera denied): keep audio rather than nothing.
@@ -350,11 +647,12 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
           stream.getTracks().forEach((track) => track.stop());
           return;
         }
-        // Honour the join page options: start muted / camera-off.
-        if (entryRef.current.muted) {
+        // Honour the join page options (or Settings join defaults):
+        // start muted / camera-off.
+        if (joinMuted) {
           stream.getAudioTracks().forEach((track) => (track.enabled = false));
         }
-        if (entryRef.current.videoOff) {
+        if (joinVideoOff) {
           stream.getVideoTracks().forEach((track) => (track.enabled = false));
         }
         streamRef.current = stream;
@@ -379,10 +677,13 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   }, [meeting]);
 
   async function toggleMute() {
-    if (muted && !isHost && !permissions.unmute_self) {
+    // A host Ask to Unmute overrides the unmute-self permission once
+    // (the server grants the same one-time allowance).
+    if (muted && !isHost && !permissions.unmute_self && !askUnmuteFrom) {
       setNotice("The host has disabled unmuting for participants.");
       return;
     }
+    if (muted) setAskUnmuteFrom(null);
     if (muted && !streamRef.current?.getAudioTracks().length) {
       try {
         const microphone = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -411,7 +712,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     const previous = streamRef.current;
     if (!next && !previous?.getVideoTracks().length) {
       try {
-        const camera = await navigator.mediaDevices.getUserMedia({ video: true });
+        const camera = await navigator.mediaDevices.getUserMedia({ video: cameraConstraints(settingsRef.current) });
+        camera.getVideoTracks().forEach(track => { track.contentHint = "motion"; });
         if (streamRef.current !== previous || roomClosed.current) {
           camera.getTracks().forEach(track => track.stop());
           return;
@@ -441,6 +743,13 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   }, [room.setScreenTrack, room.setShareState]);
   stopShareRef.current = () => { if (screenStreamRef.current) stopSharing(); };
 
+  const toggleMuteRef = useRef(() => void toggleMute());
+  toggleMuteRef.current = () => void toggleMute();
+  const toggleVideoRef = useRef(() => void toggleVideo());
+  toggleVideoRef.current = () => void toggleVideo();
+  const shareRef = useRef(() => void toggleShare());
+  shareRef.current = () => void toggleShare();
+
   async function toggleShare() {
     if (sharing) {
       stopSharing();
@@ -460,7 +769,10 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      // Screen text stays readable at 15fps; the cap keeps a share
+      // from starving everyone's camera on weak uplinks.
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 15 } } });
+      stream.getVideoTracks().forEach(track => { track.contentHint = "detail"; });
       if (roomClosed.current) {
         stream.getTracks().forEach(track => track.stop());
         return;
@@ -489,7 +801,15 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     }
     streamRef.current?.getTracks().forEach((track) => track.stop());
     screenStreamRef.current?.getTracks().forEach((track) => track.stop());
-    router.push(giveFeedback ? `/wc/home?feedback=${code}` : "/wc/home");
+    // Land on the exit screen; Rejoin there restores the entry.
+    setExitState({ kind: "left" });
+  }
+
+  function rejoin() {
+    if (entryRef.current) {
+      sessionStorage.setItem(`meeting-entry:${code}`, JSON.stringify(entryRef.current));
+    }
+    window.location.assign(`/meeting/${code}`);
   }
 
   async function endForEveryone() {
@@ -501,12 +821,26 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       streamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
       setConfirmEnd(false);
-      router.replace(giveFeedback ? `/wc/home?feedback=${code}` : "/wc/home");
+      setExitState({ kind: "ended-by-you" });
     } catch (err) {
       setNotice(err instanceof ApiError ? err.message : "Could not end the meeting.");
     } finally {
       setEnding(false);
     }
+  }
+
+  if (exitState) {
+    return (
+      <ExitScreen
+        kind={exitState.kind}
+        message={exitState.message}
+        meetingTitle={meeting?.type === "instant" ? `${meeting.host_name}'s Zoom Meeting` : meeting?.title ?? "Meeting"}
+        code={code}
+        giveFeedback={giveFeedback && room.roomPolicies.feedbackEnabled}
+        onRejoin={exitState.kind === "left" ? rejoin : undefined}
+        onHome={() => router.push("/wc/home")}
+      />
+    );
   }
 
   if (!error && joining) {
@@ -544,8 +878,12 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     muted,
     videoOff,
     handRaised,
+    handOrder: room.selfHandOrder,
+    feedback: room.selfFeedback,
+    reaction: reactions[room.selfPeerId ?? "self"] ?? null,
     admission: room.selfAdmission,
     group: room.selfGroup,
+    assignedGroup: room.selfAssignedGroup,
     sharing,
     owner: room.selfOwner,
     isSelf: true,
@@ -569,7 +907,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   const selfTileId = room.selfPeerId ?? "self";
   const selfTile = (fill: boolean) => sharing && screenStream
     ? <VideoTile key={selfTileId} stream={screenStream} name={`${displayName || "You"} is sharing`} muted={muted} videoOff={false} contain fill={fill} reaction={reactions[selfTileId]} />
-    : <VideoTile key={selfTileId} stream={localStream} name={displayName || user?.name || "You"} muted={muted} videoOff={videoOff} isLocal fill={fill} speaking={activeSpeaker === selfTileId && !muted} handRaised={handRaised} reaction={reactions[selfTileId]} />;
+    : <VideoTile key={selfTileId} stream={localStream} name={displayName || user?.name || "You"} muted={muted} videoOff={videoOff} isLocal mirrored={userSettings?.mirror_video !== false} fill={fill} speaking={activeSpeaker === selfTileId && !muted} handRaised={handRaised} feedback={room.selfFeedback} quality={room.selfLinkQuality} status={room.selfVideoPausedWeak ? "Video paused to keep audio clear" : undefined} reaction={reactions[selfTileId]} />;
   const peerTile = (peer: (typeof roomPeers)[number], fill: boolean) => (
     <VideoTile
       key={peer.peerId}
@@ -581,8 +919,11 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       fill={fill}
       speaking={activeSpeaker === peer.peerId}
       handRaised={peer.handRaised}
+      feedback={peer.feedback}
+      quality={room.linkQuality[peer.peerId]}
+      leaving={peer.leaving}
       reaction={reactions[peer.peerId]}
-      status={room.linkStates[peer.peerId] === "failed" ? "Can't connect audio and video" : room.linkStates[peer.peerId] === "connecting" && room.connected ? "Connecting audio and video…" : undefined}
+      status={room.linkStates[peer.peerId] === "failed" ? "Can't connect audio and video" : room.peerPausedByReceiver[peer.peerId] ? "Video paused — weak connection" : room.linkStates[peer.peerId] === "connecting" && room.connected ? "Connecting audio and video…" : undefined}
     />
   );
   // Speaker View features whoever is sharing, else whoever is talking.
@@ -603,8 +944,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
       setWhiteboardOpen(true);
       return;
     }
-    if (!isHost && !permissions.share_screen) {
-      setNotice("The host has disabled sharing for participants.");
+    if (!isHost && !permissions.whiteboard_share) {
+      setNotice("Only the host can share a whiteboard.");
       return;
     }
     setWhiteboardOpen(true);
@@ -679,8 +1020,16 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
     },
   ];
 
-  const showSummary = aiSummary && (isHost || permissions.ai_summary);
-  const showQuestions = aiQuestions && (isHost || permissions.ai_questions);
+  // Host settings decide who may see the AI summary / questions.
+  const summaryAudienceAllows =
+    room.roomPolicies.aiSummaryShare === "everyone" ||
+    (room.roomPolicies.aiSummaryShare === "hosts" && isHost) ||
+    (room.roomPolicies.aiSummaryShare === "host_only" && Boolean(meeting?.is_host));
+  const showSummary = aiSummary && (isHost || permissions.ai_summary) && summaryAudienceAllows;
+  const showQuestions =
+    aiQuestions &&
+    (isHost || permissions.ai_questions) &&
+    (room.roomPolicies.aiQuestionsWho === "everyone" || isHost);
   const aiSummaryView = (
     <div className="max-h-[50vh] space-y-3 overflow-y-auto text-sm">
       {captions.error && <p className="text-amber-200">{captions.error}</p>}
@@ -717,12 +1066,25 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
         <div className={["more", "client", "view", "info"].includes(quickPanel) ? "sr-only focus-within:not-sr-only" : "mb-3 flex items-center justify-between"}><h2 className="font-semibold">{quickPanel === "info" ? "Meeting information" : quickPanel === "security" ? "Meeting security" : quickPanel === "notes" ? "My Notes" : quickPanel === "ai" ? "Start Zoom AI" : quickPanel === "reactions" ? "Reactions" : quickPanel === "view" ? "View" : "More"}</h2><button type="button" aria-label="Close" onClick={() => setQuickPanel(null)} className="rounded p-1 text-white/70 hover:bg-white/10"><X className="h-4 w-4" /></button></div>
         {quickPanel === "client" && <><p>Join from Zoom Workplace app for best media quality.</p><button className="mt-3 float-right rounded-full bg-zoom-room-blue px-3 text-xs leading-5" onClick={() => { setQuickPanel(null); setNotice("You're in the browser meeting. Audio, video, sharing, chat, captions, whiteboard and breakout rooms all work here."); }}>Switch ↗</button></>}
         {quickPanel === "info" && meeting && <MeetingInfo meeting={meeting} title={meetingTitle} participantId={room.selfPeerId} isHost={isHost} />}
-        {quickPanel === "view" && <div className="space-y-1 text-sm">{(["Speaker View", "Gallery View", "Multi-speaker View"] as const).map(option => <button key={option} type="button" onClick={() => { setLayout(option); setQuickPanel(null); }} className="flex w-full items-center rounded px-2 py-2 text-left hover:bg-white/10"><span className="w-5">{layout === option ? "✓" : ""}</span>{option}</button>)}<div className="my-2 border-t border-white/15"/><button type="button" onClick={() => setSortMenu(v => !v)}>Sort Gallery By ›</button>{sortMenu && ["Join order", "Display name", "Host first"].map(order => <button key={order} onClick={() => { setGalleryOrder(order); setSortMenu(false); }}>{galleryOrder === order ? "✓ " : ""}{order}</button>)}<button onClick={() => { setGalleryOrder("Host first"); setSortMenu(false); }}>Follow Host’s Video Order</button><div className="border-t border-white/15"/><button type="button" onClick={() => setHideSelf(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideSelf ? "Show Self View" : "Hide Self View"}</button><button type="button" onClick={() => setHideNonVideo(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideNonVideo ? "Show Non-video Participants" : "Hide Non-video Participants"}</button><div className="my-2 border-t border-white/15"/><button type="button" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen().catch(() => setNotice("Fullscreen is unavailable in this browser.")); setQuickPanel(null); }} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">Fullscreen</button></div>}
+        {quickPanel === "view" && <div className="space-y-1 text-sm">{(["Speaker View", "Gallery View", "Multi-speaker View"] as const).map(option => <button key={option} type="button" onClick={() => { setLayout(option); setQuickPanel(null); }} className="flex w-full items-center rounded px-2 py-2 text-left hover:bg-white/10"><span className="w-5">{layout === option ? "✓" : ""}</span>{option}</button>)}<div className="my-2 border-t border-white/15"/><button type="button" onClick={() => setSortMenu(v => !v)}>Sort Gallery By ›</button>{sortMenu && ["Join order", "Display name", "Host first"].map(order => <button key={order} onClick={() => { setGalleryOrder(order); setSortMenu(false); }}>{galleryOrder === order ? "✓ " : ""}{order}</button>)}<button onClick={() => { setGalleryOrder("Host first"); setSortMenu(false); }}>Follow Host’s Video Order</button><div className="border-t border-white/15"/><button type="button" onClick={() => setHideSelf(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideSelf ? "Show Self View" : "Hide Self View"}</button><button type="button" onClick={() => setHideNonVideo(value => !value)} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">{hideNonVideo ? "Show Non-video Participants" : "Hide Non-video Participants"}</button><label className="flex cursor-pointer items-center justify-between rounded px-2 py-2 hover:bg-white/10">Data Saver<span className="text-xs text-white/55">lower quality, speaker video only</span><input type="checkbox" checked={room.dataSaver} onChange={event => room.setDataSaver(event.target.checked)} className="accent-blue-500" /></label><div className="my-2 border-t border-white/15"/><button type="button" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen().catch(() => setNotice("Fullscreen is unavailable in this browser.")); setQuickPanel(null); }} className="block w-full rounded px-2 py-2 text-left hover:bg-white/10">Fullscreen</button></div>}
         {quickPanel === "security" && <><p className="text-sm leading-5 text-white/60">Audio and video are encrypted in transit (WebRTC DTLS-SRTP). Chat, captions, whiteboard and signaling pass through this app server, so this is not end-to-end encryption.</p><div className="my-4 space-y-2 border-b border-white/10 pb-3 text-sm"><div className="flex justify-between"><span className="text-white/60">Media encryption</span><span>DTLS-SRTP</span></div><div className="flex justify-between"><span className="text-white/60">End-to-end encryption</span><span>Not available</span></div><div className="flex justify-between"><span className="text-white/60">Waiting room</span><span>{room.waitingRoom ? "On" : "Off"}</span></div><div className="flex justify-between"><span className="text-white/60">Meeting lock</span><span>{room.locked ? "Locked" : "Unlocked"}</span></div></div>{isHost ? <button onClick={() => { setQuickPanel(null); setPanel("host"); }} className="block py-2 text-sm text-blue-300">Security settings</button> : <p className="text-xs text-white/50">Only the host can change security settings.</p>}</>}
         {quickPanel === "notes" && <><p className="mb-3 text-xs leading-5 text-white/60">Take notes or use meeting transcript to create a personal summary for you.</p><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Use meeting transcript<input type="checkbox" checked={useTranscript} onChange={e => setUseTranscript(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm"><span>Auto-start note for<br/> future meetings</span><input type="checkbox" checked={autoNotes} onChange={e => setAutoNotes(e.target.checked)} className="accent-blue-500" /></label>{!isHost && !permissions.notes ? <p className="text-center text-xs text-white/60">The host has turned off My Notes for participants.</p> : <button onClick={() => { setQuickPanel(null); setPanel("notes"); if (useTranscript && !captionsOn && (isHost || permissions.captions) && captions.supported) setCaptionsOn(true); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start taking notes</button>}</>}
-        {quickPanel === "ai" && <><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting questions<input type="checkbox" checked={aiQuestions} onChange={e => setAiQuestions(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting summary<input type="checkbox" checked={aiSummary} onChange={e => setAiSummary(e.target.checked)} className="accent-blue-500" /></label>{aiStarted ? aiSummaryView : <button onClick={() => { setAiStarted(true); if (!captionsOn && (isHost || permissions.captions) && captions.supported) setCaptionsOn(true); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start Zoom AI</button>}</>}
-        {quickPanel === "reactions" && <div className="grid grid-cols-6 gap-2">{["👏", "👍", "❤️", "😂", "🎉", "☝️"].map(reaction => <button key={reaction} type="button" onClick={() => { room.sendReaction(reaction); showReaction(selfTileId, reaction); setQuickPanel(null); }} className="rounded-lg bg-white/[0.06] p-2 text-xl hover:bg-white/15">{reaction}</button>)}</div>}
-        {quickPanel === "more" && <div className="space-y-1 text-sm"><div className={styles.compactActions}>{[...(room.selfRole === "host" ? ["Host tools"] : ["Raise hand"]), "Participants", "Share", "Chat", "React"].map(label => <button key={label} onClick={() => { setQuickPanel(null); if (label === "Participants") setPanel("participants"); if (label === "Chat") setPanel("chat"); if (label === "Host tools") setPanel("host"); if (label === "React") setQuickPanel("reactions"); if (label === "Raise hand") { const next = !handRaised; setHandRaised(next); room.raiseHand(next); } if (label === "Share") void toggleShare(); }}>{label === "Participants" ? <Users/> : label === "Chat" ? <MessageSquare/> : label === "React" ? <Heart/> : label === "Share" ? <MonitorUp/> : label === "Raise hand" ? <Hand/> : <Shield/>}{label}</button>)}</div><div className="grid grid-cols-3 gap-1 text-center text-xs">{moreActions.map(({label, icon: Icon, onSelect, disabled, title}) => <button key={label} type="button" onClick={() => { setQuickPanel(null); onSelect(); }} disabled={disabled} title={title} className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded p-1 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"><Icon size={16} strokeWidth={1.7} aria-hidden /><span>{label}</span></button>)}</div><div className="mt-2 border-t border-white/15 pt-2 text-center text-xs text-white/65">Reset to default <button type="button" onClick={() => { setLayout("Speaker View"); setHideSelf(false); setHideNonVideo(false); setStopIncoming(false); setGalleryOrder("Join order"); setQuickPanel(null); setNotice("View settings were reset to default."); }} className="ml-2 text-[#2d8cff]">Reset</button></div></div>}
+        {quickPanel === "ai" && <><label className="mb-1 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting questions<input type="checkbox" checked={aiQuestions} onChange={e => setAiQuestions(e.target.checked)} className="accent-blue-500" /></label><label className="mb-4 flex cursor-pointer items-center justify-between rounded-lg bg-white/[0.06] px-3 py-3 text-sm">Meeting summary<input type="checkbox" checked={aiSummary} onChange={e => setAiSummary(e.target.checked)} className="accent-blue-500" /></label>{aiStarted ? aiSummaryView : <div className="space-y-2"><button onClick={() => { setAiStarted(true); if (!captionsOn && (isHost || permissions.captions) && captions.supported) setCaptionsOn(true); }} className="w-full rounded-full border border-blue-400 px-4 py-2.5 text-sm">Start Zoom AI</button>{!isHost && room.roomPolicies.aiParticipantsCanRequest && <button onClick={() => room.requestAi()} className="w-full rounded-full border border-white/25 px-4 py-2.5 text-sm">Request AI summary from host</button>}</div>}</>}
+        {quickPanel === "reactions" && <div>
+          {room.roomPolicies.reactionsEnabled ? (
+            <div className="grid grid-cols-6 gap-2">{["👏", "👍", "❤️", "😂", "😮", "🎉"].filter(reaction => room.roomPolicies.reactionsAllowed.length === 0 || room.roomPolicies.reactionsAllowed.includes(reaction)).map(reaction => <button key={reaction} type="button" aria-label={`React ${reaction}`} onClick={() => { room.sendReaction(reaction); showReaction(selfTileId, reaction); pushReactionStream(reaction, displayName || "You", true); setQuickPanel(null); }} className="rounded-lg bg-white/[0.06] p-2 text-xl hover:bg-white/15">{reaction}</button>)}</div>
+          ) : (
+            <p className="text-sm text-white/60">Reactions are turned off for this meeting.</p>
+          )}
+          <div className="mt-3 grid grid-cols-5 gap-2">{([["yes", "Yes", Check], ["no", "No", X], ["slow", "Slow down", Turtle], ["speed", "Speed up", Rabbit], ["away", "I'm away", Coffee]] as const).map(([kind, label, Icon]) => <button key={kind} type="button" aria-pressed={room.selfFeedback === kind} onClick={() => room.sendFeedback(room.selfFeedback === kind ? null : kind)} className={`flex flex-col items-center gap-1 rounded-lg p-2 text-[11px] hover:bg-white/15 ${room.selfFeedback === kind ? "bg-zoom-room-blue text-white" : "bg-white/[0.06]"}`}><Icon size={16} aria-hidden />{label}</button>)}</div>
+          <button type="button" onClick={() => { toggleHand(); setQuickPanel(null); }} className={`mt-3 flex w-full items-center justify-center gap-2 rounded-full px-4 py-2 text-sm font-semibold ${handRaised ? "bg-amber-400 text-black" : "bg-white/[0.08] hover:bg-white/15"}`}><Hand size={16} aria-hidden />{handRaised ? "Lower hand" : "Raise hand"}</button>
+          <div className="mt-4 border-t border-white/10 pt-3 text-xs text-white/60">
+            <p className="mb-2">Reaction display</p>
+            <div className="flex gap-1">{(["full", "compact", "hidden"] as const).map(mode => <button key={mode} type="button" aria-pressed={reactionDisplay === mode} onClick={() => { setReactionDisplay(mode); try { localStorage.setItem("zoomclone-reaction-display", mode); } catch { /* storage unavailable */ } }} className={`flex-1 rounded-full px-2 py-1.5 capitalize ${reactionDisplay === mode ? "bg-zoom-room-blue text-white" : "bg-white/[0.06] hover:bg-white/15"}`}>{mode}</button>)}</div>
+            <label className="mt-3 flex cursor-pointer items-center justify-between">Play a sound when a hand is raised<input type="checkbox" checked={handChime} onChange={event => { setHandChime(event.target.checked); try { localStorage.setItem("zoomclone-hand-chime", event.target.checked ? "on" : "off"); } catch { /* storage unavailable */ } }} className="accent-blue-500" /></label>
+          </div>
+        </div>}
+        {quickPanel === "more" && <div className="space-y-1 text-sm"><div className={styles.compactActions}>{[...(room.selfRole === "host" ? ["Host tools"] : []), handRaised ? "Lower hand" : "Raise hand", "Participants", "Share", "Chat", "React"].map(label => <button key={label} onClick={() => { setQuickPanel(null); if (label === "Participants") setPanel("participants"); if (label === "Chat") setPanel("chat"); if (label === "Host tools") setPanel("host"); if (label === "React") setQuickPanel("reactions"); if (label === "Raise hand" || label === "Lower hand") toggleHand(); if (label === "Share") void toggleShare(); }}>{label === "Participants" ? <Users/> : label === "Chat" ? <MessageSquare/> : label === "React" ? <Heart/> : label === "Share" ? <MonitorUp/> : label === "Raise hand" || label === "Lower hand" ? <Hand/> : <Shield/>}{label}</button>)}</div><div className="grid grid-cols-3 gap-1 text-center text-xs">{moreActions.map(({label, icon: Icon, onSelect, disabled, title}) => <button key={label} type="button" onClick={() => { setQuickPanel(null); onSelect(); }} disabled={disabled} title={title} className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded p-1 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"><Icon size={16} strokeWidth={1.7} aria-hidden /><span>{label}</span></button>)}</div><div className="mt-2 border-t border-white/15 pt-2 text-center text-xs text-white/65">Reset to default <button type="button" onClick={() => { setLayout("Speaker View"); setHideSelf(false); setHideNonVideo(false); setStopIncoming(false); setGalleryOrder("Join order"); setQuickPanel(null); setNotice("View settings were reset to default."); }} className="ml-2 text-[#2d8cff]">Reset</button></div></div>}
       </aside>}
 
       {sharePrompt && meeting && (
@@ -754,6 +1116,107 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
         </p>
       )}
 
+      {isHost && handAlert && (
+        <div role="alert" className="absolute right-4 top-14 z-40 w-[300px] rounded-xl border border-white/10 bg-zoom-room-panel p-3 text-sm text-white shadow-2xl">
+          <p className="mb-3">{handAlert.name} raised their hand.</p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={() => { room.askUnmute(handAlert.peerId); setHandAlert(null); }} className="rounded-full bg-zoom-room-blue px-3 py-1.5 text-xs font-semibold">Ask to unmute</button>
+            <button type="button" onClick={() => { setHandAlert(null); setPanel("participants"); }} className="rounded-full bg-zoom-room-panel-button px-3 py-1.5 text-xs hover:bg-zoom-room-panel-hover">View participants</button>
+            <button type="button" aria-label="Dismiss" onClick={() => setHandAlert(null)} className="rounded-full bg-zoom-room-panel-button px-3 py-1.5 text-xs hover:bg-zoom-room-panel-hover">Dismiss</button>
+          </div>
+        </div>
+      )}
+      {room.selfAssignedGroup !== null && room.selfAssignedGroup > 0 && room.selfGroup !== room.selfAssignedGroup && !breakoutInviteDismissed && (
+        <div role="alertdialog" aria-label="Breakout room invitation" className="absolute left-1/2 top-14 z-40 w-[min(340px,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-white/10 bg-zoom-room-panel p-4 text-center text-sm text-white shadow-2xl">
+          <p className="mb-3">You have been invited to join {room.breakoutRooms[room.selfAssignedGroup - 1] ?? `Room ${room.selfAssignedGroup}`}.</p>
+          <div className="flex justify-center gap-2">
+            <button type="button" onClick={() => room.joinBreakout(room.selfAssignedGroup!)} className="rounded-full bg-zoom-room-blue px-4 py-1.5 font-semibold">Join</button>
+            <button type="button" onClick={() => setBreakoutInviteDismissed(true)} className="rounded-full bg-zoom-room-panel-button px-4 py-1.5 hover:bg-zoom-room-panel-hover">Later</button>
+          </div>
+        </div>
+      )}
+      {room.selfAssignedGroup !== null && room.selfAssignedGroup > 0 && room.selfGroup !== room.selfAssignedGroup && breakoutInviteDismissed && (
+        <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/[0.07] px-3 py-2 text-sm">
+          <span>You have been invited to join {room.breakoutRooms[room.selfAssignedGroup - 1] ?? `Room ${room.selfAssignedGroup}`}.</span>
+          <button type="button" onClick={() => room.joinBreakout(room.selfAssignedGroup!)} className="rounded-lg bg-zoom-room-blue px-3 py-1.5 font-semibold">Join</button>
+        </div>
+      )}
+      {closingSeconds !== null && room.breakoutRooms.length > 0 && (
+        <div role="status" className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-amber-100">
+          <span>Breakout rooms close in {closingSeconds}s. You will return to the main session.</span>
+          {room.selfGroup !== 0 && <button type="button" onClick={() => room.joinBreakout(0)} className="rounded-lg bg-white/10 px-3 py-1.5 font-semibold">Leave Room</button>}
+        </div>
+      )}
+      {idleEndsAt !== null && (
+        <div role="alertdialog" aria-label="Meeting inactive" className="absolute left-1/2 top-14 z-40 w-[min(360px,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-white/10 bg-zoom-room-panel p-4 text-center text-sm text-white shadow-2xl">
+          <p className="mb-1 font-semibold">This meeting has been inactive.</p>
+          <p className="mb-3 text-white/70">It will end in {secondsLeft(idleEndsAt)}s unless someone extends it.</p>
+          <div className="flex justify-center gap-2">
+            <button type="button" onClick={() => { room.extendIdle(); setIdleEndsAt(null); }} className="rounded-full bg-zoom-room-blue px-4 py-1.5 font-semibold">Extend meeting</button>
+            {room.selfOwner
+              ? <button type="button" onClick={() => { setIdleEndsAt(null); void endForEveryone(); }} className="rounded-full bg-zoom-room-end px-4 py-1.5 font-semibold">End now</button>
+              : <button type="button" onClick={() => { setIdleEndsAt(null); void leave(); }} className="rounded-full bg-zoom-room-panel-button px-4 py-1.5 hover:bg-zoom-room-panel-hover">Leave meeting</button>}
+          </div>
+        </div>
+      )}
+      {singleEndsAt !== null && (
+        <div role="status" className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-amber-100">
+          <span>Only one person remains. This meeting will end in {secondsLeft(singleEndsAt)}s.</span>
+          {isHost && <button type="button" onClick={() => { room.extendIdle(); setSingleEndsAt(null); }} className="rounded-lg bg-white/10 px-3 py-1.5 font-semibold">Extend meeting</button>}
+        </div>
+      )}
+      {maxEndsAt !== null && (
+        <div role="status" className="mx-4 mb-3 rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-amber-100">
+          This meeting will end in {secondsLeft(maxEndsAt)}s because it reached its maximum duration.
+        </div>
+      )}
+      {askUnmuteFrom && (
+        <div role="alert" className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zoom-blue/20 px-3 py-2 text-sm text-blue-100">
+          <span>{askUnmuteFrom} would like you to unmute.</span>
+          <span className="flex gap-2">
+            <button type="button" onClick={() => { setAskUnmuteFrom(null); if (muted) void toggleMute(); }} className="rounded-lg bg-zoom-blue px-3 py-1.5 font-semibold text-white">Unmute</button>
+            <button type="button" onClick={() => setAskUnmuteFrom(null)} className="rounded-lg bg-white/10 px-3 py-1.5 font-semibold">Stay muted</button>
+          </span>
+        </div>
+      )}
+      {autoLowerIn !== null && (
+        <div role="status" className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-amber-100">
+          <span>Your hand will be lowered in {autoLowerIn}s.</span>
+          <button type="button" onClick={() => { autoLowerDoneRef.current = true; setAutoLowerIn(null); }} className="rounded-lg bg-white/10 px-3 py-1.5 font-semibold">Keep raised</button>
+        </div>
+      )}
+      {whiteboardPending && !whiteboardOpen && (
+        <div role="status" className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zoom-room-panel px-3 py-2 text-sm">
+          <span>A whiteboard is being shared.</span>
+          <span className="flex gap-2">
+            <button type="button" onClick={() => { setWhiteboardOpen(true); setWhiteboardPending(false); }} className="rounded-lg bg-zoom-room-blue px-3 py-1.5 font-semibold">View whiteboard</button>
+            <button type="button" onClick={() => setWhiteboardPending(false)} className="rounded-lg bg-white/10 px-3 py-1.5 font-semibold">Dismiss</button>
+          </span>
+        </div>
+      )}
+      {isHost && aiRequestFrom && (
+        <div role="status" className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zoom-room-panel px-3 py-2 text-sm">
+          <span>{aiRequestFrom} asked to start the AI summary.</span>
+          <span className="flex gap-2">
+            <button type="button" onClick={() => { setAiStarted(true); if (!captionsOn && captions.supported) setCaptionsOn(true); setAiRequestFrom(null); setQuickPanel("ai"); }} className="rounded-lg bg-zoom-room-blue px-3 py-1.5 font-semibold">Start AI summary</button>
+            <button type="button" onClick={() => setAiRequestFrom(null)} className="rounded-lg bg-white/10 px-3 py-1.5 font-semibold">Dismiss</button>
+          </span>
+        </div>
+      )}
+      {userSettings?.catch_up_prompt && !catchUpDismissed && meeting?.last_started_at && Date.now() - new Date(meeting.last_started_at).getTime() > 120000 && !aiStarted && (
+        <div role="status" className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zoom-room-panel px-3 py-2 text-sm">
+          <span>This meeting is already in progress. Catch up with the AI summary?</span>
+          <span className="flex gap-2">
+            <button type="button" onClick={() => { setAiStarted(true); setQuickPanel("ai"); setCatchUpDismissed(true); }} className="rounded-lg bg-zoom-room-blue px-3 py-1.5 font-semibold">Catch up</button>
+            <button type="button" onClick={() => setCatchUpDismissed(true)} className="rounded-lg bg-white/10 px-3 py-1.5 font-semibold">Dismiss</button>
+          </span>
+        </div>
+      )}
+      {stageBlurred && (
+        <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center bg-black/70 backdrop-blur-xl">
+          <p className="text-sm text-white/80">Meeting hidden while this tab is in the background.</p>
+        </div>
+      )}
       {isHost && waitingAlert && room.waitingPeers.length > 0 && (
         <div role="alert" className="absolute right-4 top-14 z-40 w-[300px] rounded-xl border border-white/10 bg-zoom-room-panel p-3 text-sm text-white shadow-2xl">
           <p className="mb-3">{room.waitingPeers.length > 1 ? `${room.waitingPeers.length} people are waiting in the waiting room.` : `${waitingAlert} has entered the waiting room.`}</p>
@@ -774,6 +1237,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
           {stage}
           {hiddenAudioPeers.map(peer => <div key={peer.peerId} className="hidden" aria-hidden>{peerTile(peer, true)}</div>)}
           {captionLines.length > 0 && <div aria-live="polite" className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex flex-col items-center gap-1 px-4">{captionLines.map(line => <p key={line.id} className="max-w-3xl rounded bg-black/75 px-3 py-1 text-center text-sm leading-6 sm:text-base"><span className="font-semibold text-white/70">{line.speaker}: </span>{line.text}</p>)}</div>}
+          {streamItems.length > 0 && <div aria-hidden className="pointer-events-none absolute bottom-4 right-3 z-20 flex flex-col-reverse items-end">{streamItems.map(item => <span key={item.id} title={item.name} style={{ marginRight: item.offset }} className={`text-[clamp(26px,4vw,40px)] leading-none drop-shadow-lg ${reactionDisplay === "compact" ? "animate-[reaction-compact_1.7s_ease-out_forwards]" : "animate-[reaction-float_4.3s_ease-out_forwards]"}`}>{item.emoji}</span>)}</div>}
         </main>
 
 
@@ -796,14 +1260,16 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
         onLeave={leave}
         onRequestEnd={() => setConfirmEnd(true)}
         handRaised={handRaised}
-        onRaiseHand={() => { const next = !handRaised; setHandRaised(next); room.raiseHand(next); }}
+        onRaiseHand={toggleHand}
+        handCount={allParticipants.filter(participant => participant.handRaised).length}
+        selfQuality={room.selfLinkQuality}
         onReactions={() => setQuickPanel(quickPanel === "reactions" ? null : "reactions")}
         onHostTools={() => { setQuickPanel(null); setPanel(current => current === "host" ? null : "host"); }}
         onMore={() => setQuickPanel(quickPanel === "more" ? null : "more")}
       />}
       </div>
         <HostTools open={panel === "host" && isHost} onClose={() => setPanel(null)} onMuteAll={muteEveryone} waitingRoom={room.waitingRoom} locked={room.locked} chatEnabled={room.chatEnabled} permissions={permissions} onToggleWaitingRoom={room.setWaitingRoom} onToggleLocked={room.setMeetingLocked} onToggleChat={room.setChatPermission} onPermissions={room.updatePermissions} onBreakoutRooms={() => setPanel("breakout")} />
-        {panel === "breakout" && <BreakoutRooms isHost={isHost} participants={allParticipants} rooms={room.breakoutRooms} selfGroup={room.selfGroup} onOpen={room.openBreakouts} onClose={room.closeBreakouts} onBroadcast={text => { room.broadcastToBreakouts(text); setNotice("Message sent to all rooms."); }} onJoin={room.joinBreakout} onDismiss={() => setPanel(null)} />}
+        {panel === "breakout" && (room.roomPolicies.breakoutEnabled ? <BreakoutRooms isHost={isHost} participants={allParticipants} rooms={room.breakoutRooms} selfGroup={room.selfGroup} options={room.breakoutOptions} selfAssignedGroup={room.selfAssignedGroup} closingEndsAt={room.breakoutClosingEndsAt} defaultOptions={userSettings ? { auto_move: userSettings.breakout_auto_move_default, allow_return: userSettings.breakout_allow_return_default, allow_choose: userSettings.breakout_allow_choose_default, auto_return: true } : undefined} onAssign={room.assignBreakout} onOpen={room.openBreakouts} onClose={room.closeBreakouts} onBroadcast={text => { room.broadcastToBreakouts(text); setNotice("Message sent to all rooms."); }} onJoin={room.joinBreakout} onDismiss={() => setPanel(null)} /> : <div className="p-5 text-sm text-white/70">Breakout rooms are turned off in the host&apos;s settings. <button type="button" onClick={() => setPanel(null)} className="ml-2 font-semibold text-white underline">Close</button></div>)}
         {panel === "notes" && meeting && <NotesPanel code={code} title={meetingTitle} transcript={transcript} useTranscript={useTranscript} onClose={() => setPanel(null)} />}
         {(panel === "participants" || panel === "chat") && (
           <SidePanel
@@ -814,6 +1280,8 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
             onSendMessage={room.sendChat}
             isHost={room.selfRole === "host"}
             chatEnabled={room.chatEnabled}
+            enterToSend={userSettings?.enter_to_send !== false}
+            chatWithHostOnly={room.roomPolicies.chatWith === "host_only"}
             onMuteAll={muteEveryone}
             onRemoveParticipant={removePerson}
             onAdmitParticipant={room.admitParticipant}
@@ -822,6 +1290,11 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
             onMore={() => { if (isHost) setPanel("host"); }}
             meetingTitle={room.selfGroup > 0 ? room.breakoutRooms[room.selfGroup - 1] ?? "Breakout Room" : meetingTitle}
             onMuteParticipant={room.muteParticipant}
+            reactions={reactions}
+            onLowerHand={room.lowerHand}
+            onAskUnmute={room.askUnmute}
+            onClearFeedback={room.clearFeedback}
+            onToggleSelfHand={toggleHand}
             onAskStartVideo={room.askStartVideo}
             onMakeHost={room.makeHost}
             onRevokeHost={room.revokeHost}
@@ -832,7 +1305,60 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
           />
         )}
       {inviteOpen && meeting && <InviteDialog meeting={meeting} title={meetingTitle} onClose={() => setInviteOpen(false)} onCopied={setNotice} />}
-      {confirmEnd && <div className="absolute inset-0 z-30 bg-black/30" onClick={() => setConfirmEnd(false)}><div role="dialog" aria-modal="true" aria-labelledby="end-meeting-heading" onClick={e => e.stopPropagation()} className="absolute bottom-[4.6rem] right-3 w-[250px] rounded-xl bg-neutral-900 p-3 shadow-xl"><h2 id="end-meeting-heading" className="sr-only">End meeting</h2><button type="button" disabled={ending} onClick={endForEveryone} className="mb-2 w-full rounded-lg bg-zoom-work-red px-4 py-2 text-sm font-medium disabled:opacity-60">{ending ? "Ending…" : "End Meeting for All"}</button><button type="button" onClick={leave} className="w-full rounded-lg bg-neutral-800 px-4 py-2 text-sm font-medium hover:bg-neutral-700">Leave Meeting</button></div><div className="absolute bottom-3 right-4 flex items-center gap-5"><label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={giveFeedback} onChange={event => setGiveFeedback(event.target.checked)} className="accent-blue-500" />Give feedback</label><button type="button" onClick={() => setConfirmEnd(false)} className="rounded-lg bg-neutral-900 px-4 py-2 text-sm">Cancel</button></div></div>}
+      {confirmEnd && <div className="absolute inset-0 z-30 bg-black/30" onClick={() => setConfirmEnd(false)}><div role="dialog" aria-modal="true" aria-labelledby="end-meeting-heading" onClick={e => e.stopPropagation()} className="absolute bottom-[4.6rem] right-3 w-[250px] rounded-xl bg-neutral-900 p-3 shadow-xl"><h2 id="end-meeting-heading" className="sr-only">End meeting</h2><button type="button" disabled={ending} onClick={endForEveryone} className="mb-2 w-full rounded-lg bg-zoom-work-red px-4 py-2 text-sm font-medium disabled:opacity-60">{ending ? "Ending…" : "End Meeting for All"}</button><button type="button" onClick={leave} className="w-full rounded-lg bg-neutral-800 px-4 py-2 text-sm font-medium hover:bg-neutral-700">Leave Meeting</button></div><div className="absolute bottom-3 right-4 flex items-center gap-5">{room.roomPolicies.feedbackEnabled && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={giveFeedback} onChange={event => setGiveFeedback(event.target.checked)} className="accent-blue-500" />Give feedback</label>}<button type="button" onClick={() => setConfirmEnd(false)} className="rounded-lg bg-neutral-900 px-4 py-2 text-sm">Cancel</button></div></div>}
     </div>
+  );
+}
+
+function ExitScreen({ kind, message, meetingTitle, code, giveFeedback, onRejoin, onHome }: {
+  kind: ExitKind;
+  message?: string;
+  meetingTitle: string;
+  code: string;
+  giveFeedback: boolean;
+  onRejoin?: () => void;
+  onHome: () => void;
+}) {
+  const copy = EXIT_COPY[kind];
+  const [rating, setRating] = useState<"good" | "bad" | null>(null);
+  const [comment, setComment] = useState("");
+  const [feedbackState, setFeedbackState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+
+  async function submitFeedback() {
+    if (!rating) return;
+    setFeedbackState("sending");
+    try {
+      await api.sendFeedback(code, rating, comment.trim());
+      setFeedbackState("sent");
+    } catch {
+      setFeedbackState("error");
+    }
+  }
+
+  return (
+    <main className="grid min-h-dvh place-items-center bg-zoom-room px-4 py-8 text-white">
+      <section className="w-full max-w-md rounded-2xl bg-zoom-room-panel p-6 text-center shadow-2xl sm:p-8" aria-labelledby="exit-heading">
+        <p className="text-sm text-white/60">{meetingTitle || "Meeting"}</p>
+        <h1 id="exit-heading" className="mt-2 text-2xl font-semibold">{copy.heading}</h1>
+        <p className="mt-2 text-sm text-white/70">{kind === "removed" && message ? message : copy.body}</p>
+        <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
+          {onRejoin && <button type="button" onClick={onRejoin} className="rounded-full bg-zoom-blue px-6 py-2.5 text-sm font-semibold hover:bg-zoom-blue-hover">Rejoin meeting</button>}
+          <button type="button" onClick={onHome} className="rounded-full bg-white/10 px-6 py-2.5 text-sm font-semibold hover:bg-white/20">Back to home</button>
+        </div>
+        {giveFeedback && feedbackState !== "sent" && (
+          <div className="mt-8 border-t border-white/10 pt-5 text-left">
+            <p className="text-sm font-semibold">How was the meeting?</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" aria-pressed={rating === "good"} onClick={() => setRating("good")} className={`rounded-full px-4 py-1.5 text-sm ${rating === "good" ? "bg-zoom-blue" : "bg-white/10 hover:bg-white/20"}`}>Good</button>
+              <button type="button" aria-pressed={rating === "bad"} onClick={() => setRating("bad")} className={`rounded-full px-4 py-1.5 text-sm ${rating === "bad" ? "bg-zoom-blue" : "bg-white/10 hover:bg-white/20"}`}>Bad</button>
+            </div>
+            <textarea value={comment} onChange={event => setComment(event.target.value)} rows={2} maxLength={500} placeholder="Anything to add? (optional)" className="mt-3 w-full rounded-lg border border-white/15 bg-transparent p-2 text-sm outline-none focus:border-zoom-blue" />
+            <button type="button" disabled={!rating || feedbackState === "sending"} onClick={() => void submitFeedback()} className="mt-3 rounded-full bg-zoom-blue px-5 py-2 text-sm font-semibold disabled:opacity-50">{feedbackState === "sending" ? "Sending…" : "Send feedback"}</button>
+            {feedbackState === "error" && <p role="alert" className="mt-2 text-sm text-red-300">Feedback could not be sent. You can still head home.</p>}
+          </div>
+        )}
+        {feedbackState === "sent" && <p role="status" className="mt-8 border-t border-white/10 pt-5 text-sm text-white/70">Thanks for your feedback.</p>}
+      </section>
+    </main>
   );
 }

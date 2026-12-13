@@ -55,6 +55,7 @@ export default function HostTools({ open, onClose, onMuteAll, waitingRoom, locke
       rename_self: false,
       share_screen: false,
       whiteboard: false,
+      whiteboard_share: false,
       captions: false,
       notes: false,
       ai_summary: false,
@@ -93,7 +94,7 @@ export default function HostTools({ open, onClose, onMuteAll, waitingRoom, locke
       <p className="mt-3 border-t border-zoom-room-divider py-3 text-zoom-room-copy-muted">Whiteboards</p>
       {permission("Draw on shared whiteboards", "whiteboard")}
       <label className="my-3 block">Who can initiate new whiteboard
-        <select aria-label="Who can initiate new whiteboard" value={permissions.share_screen ? "all" : "host"} onChange={event => onPermissions({ share_screen: event.target.value === "all" })} className="mt-2 block h-8 w-full rounded-lg border border-gray-600 bg-zoom-room-panel px-2">
+        <select aria-label="Who can initiate new whiteboard" value={permissions.whiteboard_share ? "all" : "host"} onChange={event => onPermissions({ whiteboard_share: event.target.value === "all" })} className="mt-2 block h-8 w-full rounded-lg border border-gray-600 bg-zoom-room-panel px-2">
           <option value="all">All Participants</option>
           <option value="host">Host Only</option>
         </select>

@@ -4,15 +4,28 @@ import { useEffect, useState } from "react";
 import { Shuffle, X } from "lucide-react";
 import type { RoomParticipant } from "@/lib/types";
 
+export interface BreakoutOptions {
+  auto_move: boolean;
+  allow_return: boolean;
+  allow_choose: boolean;
+  auto_return: boolean;
+}
+
 interface BreakoutRoomsProps {
   isHost: boolean;
   participants: RoomParticipant[];
   rooms: string[];
   selfGroup: number;
-  onOpen: (rooms: string[], assignments: Record<string, number>) => void;
+  options: BreakoutOptions;
+  /** Host settings defaults for a new breakout session. */
+  defaultOptions?: BreakoutOptions;
+  selfAssignedGroup: number | null;
+  closingEndsAt: number | null;
+  onOpen: (rooms: string[], assignments: Record<string, number>, options: BreakoutOptions) => void;
   onClose: () => void;
   onBroadcast: (text: string) => void;
   onJoin: (group: number) => void;
+  onAssign: (peerId: string, group: number) => void;
   onDismiss: () => void;
 }
 
@@ -22,12 +35,18 @@ interface BreakoutRoomsProps {
  * to the main session. Media and chat are scoped per room by the server
  * and the WebRTC mesh.
  */
-export default function BreakoutRooms({ isHost, participants, rooms, selfGroup, onOpen, onClose, onBroadcast, onJoin, onDismiss }: BreakoutRoomsProps) {
+export default function BreakoutRooms({ isHost, participants, rooms, selfGroup, options, defaultOptions, selfAssignedGroup, closingEndsAt, onOpen, onClose, onBroadcast, onJoin, onAssign, onDismiss }: BreakoutRoomsProps) {
   const others = participants.filter(participant => !participant.isSelf);
   const [count, setCount] = useState(Math.max(1, Math.min(4, Math.ceil(others.length / 2))));
   const [assignments, setAssignments] = useState<Record<string, number>>({});
   const [message, setMessage] = useState("");
+  // Zoom's defaults: assignments are invitations, returning to main is
+  // allowed, choosing a room is not, closing counts down.
+  const [openOptions, setOpenOptions] = useState<BreakoutOptions>(
+    defaultOptions ?? { auto_move: false, allow_return: true, allow_choose: false, auto_return: false },
+  );
   const open = rooms.length > 0;
+  const canReturn = options.allow_return || closingEndsAt !== null;
 
   // Seed an even split for newcomers only; manual assignments the
   // host already made survive people joining or leaving.
@@ -61,7 +80,20 @@ export default function BreakoutRooms({ isHost, participants, rooms, selfGroup, 
         {!isHost && (
           <div className="space-y-3">
             <p>{selfGroup === 0 ? "You are in the main session." : `You are in ${rooms[selfGroup - 1] ?? `Room ${selfGroup}`}.`}</p>
-            {selfGroup !== 0 && <button type="button" onClick={() => onJoin(0)} className="rounded-full bg-zoom-room-blue px-4 py-1.5">Leave Room</button>}
+            {open && rooms.map((name, index) => {
+              const group = index + 1;
+              const assigned = selfAssignedGroup === group;
+              const joinable = assigned || options.allow_choose;
+              return (
+                <div key={name} className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2">
+                  <span>{name}{assigned && selfGroup !== group ? " (assigned to you)" : ""}</span>
+                  {selfGroup === group
+                    ? <span className="text-white/55">Joined</span>
+                    : joinable && <button type="button" onClick={() => onJoin(group)} className="rounded-full bg-zoom-room-blue px-3 py-1">Join</button>}
+                </div>
+              );
+            })}
+            {selfGroup !== 0 && <button type="button" disabled={!canReturn} title={canReturn ? undefined : "The host has not allowed returning to the main session"} onClick={() => onJoin(0)} className="rounded-full bg-zoom-room-blue px-4 py-1.5 disabled:opacity-40">Leave Room</button>}
             {!open && <p className="text-white/55">The host has not opened breakout rooms.</p>}
           </div>
         )}
@@ -88,19 +120,57 @@ export default function BreakoutRooms({ isHost, participants, rooms, selfGroup, 
                 </li>
               ))}
             </ul>
+            <div className="space-y-2 border-t border-white/10 pt-3">
+              {([
+                ["auto_move", "Automatically move all assigned participants into breakout rooms"],
+                ["allow_return", "Allow participants to return to the main session at any time"],
+                ["allow_choose", "Allow participants to choose room"],
+                ["auto_return", "Automatically move all participants back to main session when time is up"],
+              ] as const).map(([key, label]) => (
+                <label key={key} className="flex cursor-pointer items-start gap-2 text-white/80">
+                  <input type="checkbox" checked={openOptions[key]} onChange={event => setOpenOptions(current => ({ ...current, [key]: event.target.checked }))} className="mt-0.5 accent-blue-500" />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
           </div>
         )}
         {isHost && open && (
           <div className="space-y-4">
             {[...rooms.map((name, index) => ({ name, group: index + 1 })), { name: "Main session", group: 0 }].map(({ name, group }) => {
               const members = participants.filter(participant => (participant.isSelf ? selfGroup : participant.group) === group);
+              const invited = group > 0
+                ? participants.filter(participant => !participant.isSelf && participant.assignedGroup === group && participant.group !== group)
+                : [];
               return (
                 <section key={group} className="rounded-lg bg-white/5 p-3">
                   <div className="mb-2 flex items-center justify-between">
                     <h3 className="font-semibold">{name}</h3>
                     {selfGroup !== group && <button type="button" onClick={() => onJoin(group)} className="text-[#4f9bff]">{group === 0 ? "Return" : "Join"}</button>}
                   </div>
-                  <p className="text-white/60">{members.length ? members.map(member => member.isSelf ? `${member.displayName} (me)` : member.displayName).join(", ") : "No one"}</p>
+                  {members.length === 0 && invited.length === 0 && <p className="text-white/60">No one</p>}
+                  <ul className="space-y-1.5">
+                    {members.map(member => (
+                      <li key={member.peerId} className="flex items-center justify-between gap-2">
+                        <span className="min-w-0 truncate">{member.isSelf ? `${member.displayName} (me)` : member.displayName}</span>
+                        {!member.isSelf && (
+                          <select aria-label={`Move ${member.displayName} to`} value={group} onChange={event => onAssign(member.peerId, Number(event.target.value))} className={select}>
+                            <option value={0}>Main session</option>
+                            {rooms.map((roomName, index) => <option key={roomName} value={index + 1}>{roomName}</option>)}
+                          </select>
+                        )}
+                      </li>
+                    ))}
+                    {invited.map(member => (
+                      <li key={member.peerId} className="flex items-center justify-between gap-2 text-white/60">
+                        <span className="min-w-0 truncate">{member.displayName} (not joined)</span>
+                        <select aria-label={`Move ${member.displayName} to`} value={group} onChange={event => onAssign(member.peerId, Number(event.target.value))} className={select}>
+                          <option value={0}>Main session</option>
+                          {rooms.map((roomName, index) => <option key={roomName} value={index + 1}>{roomName}</option>)}
+                        </select>
+                      </li>
+                    ))}
+                  </ul>
                 </section>
               );
             })}
@@ -118,7 +188,7 @@ export default function BreakoutRooms({ isHost, participants, rooms, selfGroup, 
         <footer className="flex shrink-0 justify-end gap-2 border-t border-zoom-room-divider p-3">
           {open
             ? <button type="button" onClick={onClose} className="rounded-full bg-zoom-room-end px-4 py-1.5">Close All Rooms</button>
-            : <button type="button" disabled={others.length === 0} onClick={() => onOpen(roomNames, assignments)} className="rounded-full bg-zoom-room-blue px-4 py-1.5 disabled:opacity-40">Open All Rooms</button>}
+            : <button type="button" disabled={others.length === 0} onClick={() => onOpen(roomNames, assignments, openOptions)} className="rounded-full bg-zoom-room-blue px-4 py-1.5 disabled:opacity-40">Open All Rooms</button>}
         </footer>
       )}
     </aside>

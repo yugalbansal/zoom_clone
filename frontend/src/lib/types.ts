@@ -45,6 +45,9 @@ export interface Meeting {
   recurrence_rule: string;
   recurrence_parent_id: number | null;
   is_waiting: boolean;
+  last_started_at: string | null;
+  expired: boolean;
+  deleted: boolean;
   /** Present only when an invite join created a guest session. */
   access_token?: string | null;
 }
@@ -79,15 +82,26 @@ export interface RoomPeer {
   muted: boolean;
   videoOff: boolean;
   handRaised: boolean;
+  /** Queue position among raised hands; lower raised earlier. */
+  handOrder: number | null;
+  /** Persistent non-verbal feedback kind, or null. */
+  feedback: string | null;
+  /** Current emoji reaction (expires after 10 seconds), or null. */
+  reaction: string | null;
   admission: "admitted" | "waiting";
   /** 0 = main session, 1..N = breakout room. */
   group: number;
+  /** Breakout room the host assigned this peer to (an invitation). */
+  assignedGroup: number | null;
   sharing: boolean;
+  /** Briefly true while the tile fades out after the peer leaves. */
+  leaving?: boolean;
   /** The meeting's own host (as opposed to a co-host). */
   owner: boolean;
 }
 
 export interface ChatMessage {
+  audience?: "host";
   id: string;
   sender: string;
   text: string;
@@ -149,6 +163,9 @@ export interface MeetingPermissions {
   share_screen: boolean;
   share_multiple: boolean;
   whiteboard: boolean;
+  whiteboard_share: boolean;
+  share_takeover_all: boolean;
+  rename_participants: boolean;
   captions: boolean;
   notes: boolean;
   ai_summary: boolean;
