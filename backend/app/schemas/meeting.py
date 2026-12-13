@@ -207,6 +207,12 @@ class MeetingResponse(BaseModel):
     # True for the current viewer when they are in this meeting's waiting
     # room (joined but not yet admitted by the host).
     is_waiting: bool = False
+    # Lifecycle: when the meeting last went live, whether a scheduled
+    # meeting's ID expired (30 days), and whether the host deleted it
+    # (participants still see their history row).
+    last_started_at: datetime | None = None
+    expired: bool = False
+    deleted: bool = False
     # Set only when invite-join created a guest session for this browser.
     access_token: str | None = None
 
@@ -269,6 +275,19 @@ def numeric_passcode(meeting: Meeting) -> str:
     return f"{int.from_bytes(_meeting_digest(meeting, 'num')[:4], 'big') % 1_000_000:06d}"
 
 
+def _meeting_expired(meeting: Meeting) -> bool:
+    """Mirror of the service rule: scheduled IDs expire 30 days after
+    the scheduled time or last start (live meetings never expire)."""
+    if meeting.type != "scheduled" or meeting.status == "live":
+        return False
+    from datetime import timedelta
+
+    from app.models.user import utcnow
+
+    reference = meeting.last_started_at or meeting.start_time
+    return utcnow() > reference + timedelta(days=30)
+
+
 def meeting_to_response(
     meeting: Meeting,
     current_user: User,
@@ -281,6 +300,12 @@ def meeting_to_response(
     # but no longer widens this: a participant who learns the
     # passcode can re-enter after removal and invite others.
     reveal = is_host and not is_waiting
+    # Host setting: keep the passcode out of invite links entirely.
+    embed_passcode = True
+    if meeting.host is not None:
+        from app.services.settings import get_settings as _host_settings
+
+        embed_passcode = bool(_host_settings(meeting.host)["embed_passcode_in_link"])
     return MeetingResponse(
         id=meeting.id,
         meeting_code=meeting.meeting_code,
@@ -298,7 +323,7 @@ def meeting_to_response(
         has_passcode=bool(meeting.passcode),
         passcode=meeting.passcode if reveal else "",
         numeric_passcode=numeric_passcode(meeting) if reveal else "",
-        invite_pwd=invite_pwd(meeting) if reveal else "",
+        invite_pwd=invite_pwd(meeting) if reveal and embed_passcode else "",
         waiting_room=_bool(meeting.waiting_room_enabled),
         locked=_bool(meeting.locked),
         host_video_on=_bool(meeting.host_video_on),
@@ -316,6 +341,9 @@ def meeting_to_response(
         recurrence_rule=meeting.recurrence_rule or "",
         recurrence_parent_id=meeting.recurrence_parent_id,
         is_waiting=is_waiting,
+        last_started_at=meeting.last_started_at,
+        expired=_meeting_expired(meeting),
+        deleted=meeting.deleted_at is not None,
     )
 
 

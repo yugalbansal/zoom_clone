@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.ratelimit import check_rate_limit
@@ -13,6 +14,9 @@ from app.core.security import (
     user_from_token,
 )
 from app.db.database import get_db
+import json
+
+from app.models.meeting import Meeting
 from app.models.user import User
 from app.schemas.meeting import (
     InstantMeetingRequest,
@@ -25,6 +29,7 @@ from app.schemas.meeting import (
     ParticipantResponse,
     ScheduleMeetingRequest,
     UpdateMeetingRequest,
+    format_meeting_code,
     invite_to_response,
     meeting_to_response,
 )
@@ -88,6 +93,54 @@ def my_notes(
     return [_note_response(meeting, note) for meeting, note in meeting_service.list_notes(db, current_user)]
 
 
+@router.get("/whiteboards")
+def list_whiteboards(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Meetings with a saved whiteboard that this user may view."""
+    from app.models.whiteboard import MeetingWhiteboard
+
+    boards = db.scalars(
+        select(MeetingWhiteboard).order_by(MeetingWhiteboard.updated_at.desc())
+    )
+    results = []
+    seen: set[int] = set()
+    for board in boards:
+        if board.meeting_id in seen:
+            continue
+        seen.add(board.meeting_id)
+        meeting = db.get(Meeting, board.meeting_id)
+        if meeting is None:
+            continue
+        if meeting.host_id != current_user.id and not meeting_service.has_participated(
+            db, meeting, current_user
+        ):
+            continue
+        stroke_count = 0
+        for row in db.scalars(
+            select(MeetingWhiteboard).where(MeetingWhiteboard.meeting_id == meeting.id)
+        ):
+            try:
+                stroke_count += len(json.loads(row.strokes_json or "[]"))
+            except (TypeError, ValueError):
+                pass
+        if stroke_count == 0:
+            continue
+        results.append(
+            {
+                "meeting_code": meeting.meeting_code,
+                "formatted_code": format_meeting_code(meeting.meeting_code),
+                "title": meeting.title,
+                "status": meeting.status,
+                "start_time": meeting.start_time.isoformat(),
+                "stroke_count": stroke_count,
+                "updated_at": board.updated_at.isoformat(),
+            }
+        )
+    return {"whiteboards": results[:50]}
+
+
 @router.get("/{code}/invite", response_model=InviteMeetingResponse)
 def get_invite_meeting(code: str, request: Request, db: Session = Depends(get_db)):
     """Public, minimal lookup for the signed-out join page."""
@@ -103,6 +156,10 @@ def get_meeting(
     current_user: User = Depends(get_current_user),
 ):
     meeting = meeting_service.get_meeting_by_code(db, code)
+    # A deleted meeting is gone for its host; participants keep their
+    # history view (with the deleted flag) below.
+    if meeting.deleted_at is not None and meeting.host_id == current_user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
     # Full details (title, schedule, host) are for the host and people
     # who have joined; the public invite endpoint serves the join page.
     # Without this, guessing an 11-digit code enumerated meeting data.
@@ -169,8 +226,22 @@ def join_from_invite(
 ):
     check_rate_limit(request, "invite_join", code)
     meeting = meeting_service.get_meeting_by_code(db, code)
-    if meeting.status == "ended":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
+    if meeting.deleted_at is not None:
+        raise HTTPException(status.HTTP_410_GONE, "This meeting was deleted by the host")
+    if meeting_service.meeting_expired(meeting):
+        raise HTTPException(status.HTTP_410_GONE, "This meeting has expired")
+    if meeting.status == "ended" and not (
+        meeting_service.meeting_restartable(meeting) and meeting.join_anytime
+    ):
+        # join_meeting restarts a restartable meeting for join-anytime
+        # guests; everyone else gets the ended message before a
+        # throwaway guest account is minted.
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This meeting has ended. Ask the host to start it again."
+            if meeting_service.meeting_restartable(meeting)
+            else "This meeting has ended",
+        )
 
     user = None
     for token in request_tokens(request):
@@ -233,7 +304,7 @@ async def end(
     meeting = meeting_service.end_meeting(db, current_user, code)
     signaling.registry.forget_meeting(meeting.meeting_code)
     for peer in signaling.registry.peers(meeting.meeting_code):
-        await signaling.send(peer, {"type": "meeting-ended"})
+        await signaling.send(peer, {"type": "meeting-ended", "reason": "host-ended"})
         try:
             await peer.websocket.close(code=4409)
         except Exception:
@@ -257,6 +328,35 @@ def participants(
     return meeting_service.list_active_participants(db, code)
 
 
+@router.get("/{code}/whiteboard")
+def get_whiteboard(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Read-only strokes for the Whiteboards page (membership-gated)."""
+    from app.models.whiteboard import MeetingWhiteboard
+
+    meeting = meeting_service.get_meeting_by_code(db, code)
+    meeting_service._ensure_member(db, meeting, current_user)
+    boards = []
+    for row in db.scalars(
+        select(MeetingWhiteboard)
+        .where(MeetingWhiteboard.meeting_id == meeting.id)
+        .order_by(MeetingWhiteboard.group_no.asc())
+    ):
+        try:
+            strokes = json.loads(row.strokes_json or "[]")
+        except (TypeError, ValueError):
+            strokes = []
+        boards.append({"group": row.group_no, "strokes": strokes})
+    return {
+        "meeting_code": meeting.meeting_code,
+        "title": meeting.title,
+        "boards": boards,
+    }
+
+
 @router.get("/{code}/notes", response_model=MeetingNoteResponse)
 def get_notes(
     code: str,
@@ -278,6 +378,42 @@ def put_notes(
         db, current_user, code, payload.content, payload.transcript
     )
     return _note_response(meeting, note)
+
+
+@router.get("/{code}/chat-history")
+def chat_history(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Saved chat for meetings whose host enabled auto-saving chats.
+
+    Membership-gated like notes. Host-only messages stay visible to
+    their sender and the hosts, matching the live audience rule.
+    """
+    from app.models.meeting_notes import MeetingChatMessage
+
+    meeting = meeting_service.get_meeting_by_code(db, code)
+    meeting_service._ensure_member(db, meeting, current_user)
+    rows = db.scalars(
+        select(MeetingChatMessage)
+        .where(MeetingChatMessage.meeting_id == meeting.id)
+        .order_by(MeetingChatMessage.sent_at.asc(), MeetingChatMessage.id.asc())
+    )
+    is_host = meeting.host_id == current_user.id
+    return {
+        "messages": [
+            {
+                "id": row.id,
+                "display_name": row.display_name,
+                "text": row.text,
+                "audience": row.audience,
+                "sent_at": row.sent_at.isoformat(),
+            }
+            for row in rows
+            if row.audience != "host" or is_host or row.user_id == current_user.id
+        ]
+    }
 
 
 @router.post("/{code}/feedback", status_code=status.HTTP_201_CREATED)

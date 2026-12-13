@@ -16,7 +16,7 @@ function isBlocked(href: string): boolean {
 
 export default function LocalLink({ href, children, className, "aria-label": label, ...props }: LocalLinkProps) {
   if (/^https?:/i.test(href) && isBlocked(href)) {
-    return <span role="link" aria-disabled="true" aria-label={label} className={`pointer-events-none cursor-default ${className ?? ""}`}>{children}</span>;
+    return <span role="link" aria-disabled="true" aria-label={label} title="Not included in this assessment clone" className={`cursor-not-allowed opacity-50 ${className ?? ""}`}>{children}</span>;
   }
   if (href.startsWith("#") && href.length > 1 || href.startsWith("/") && !href.startsWith("//") && !href.includes("\\")) {
     return <Link href={href} className={className} aria-label={label} {...props}>{children}</Link>;
@@ -25,5 +25,5 @@ export default function LocalLink({ href, children, className, "aria-label": lab
     const external = href.startsWith("https:");
     return <a href={href} className={className} aria-label={label} {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})} onClick={props.onClick as never}>{children}</a>;
   }
-  return <span role="link" aria-disabled="true" aria-label={label} className={`pointer-events-none cursor-default ${className ?? ""}`}>{children}</span>;
+  return <span role="link" aria-disabled="true" aria-label={label} title="Not included in this assessment clone" className={`cursor-not-allowed opacity-50 ${className ?? ""}`}>{children}</span>;
 }

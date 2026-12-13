@@ -27,6 +27,13 @@ class Meeting(Base):
     duration_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="scheduled", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    # Last time the meeting went live. A scheduled meeting may be
+    # restarted within 30 days of its scheduled time or last start,
+    # as in Zoom; after that its ID expires.
+    last_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Soft delete: hidden from the host's lists, join rejected, but
+    # participants keep their history row.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # Security / admission options (schedule form). The passcode is a shared
     # meeting secret that Zoom shows in the invite and meeting details, so

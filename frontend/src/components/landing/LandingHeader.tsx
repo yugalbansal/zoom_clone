@@ -27,17 +27,21 @@ function Menu({ label, icon, links }: { label: string; icon?: string; links: { l
         {label}<ChevronDown size={13} aria-hidden />
       </summary>
       <div className="absolute right-0 top-full z-30 min-w-44 rounded-xl bg-white p-2 text-[#02052f] shadow-xl lg:left-0 lg:right-auto">
-        {links.map((item) => (
-          <Link key={item.label} href={item.href} className="block whitespace-nowrap rounded-lg px-3 py-2.5 hover:bg-blue-50">{item.label}</Link>
-        ))}
+        {links.map((item) =>
+          item.href ? (
+            <Link key={item.label} href={item.href} className="block whitespace-nowrap rounded-lg px-3 py-2.5 hover:bg-blue-50">{item.label}</Link>
+          ) : (
+            <span key={item.label} aria-disabled="true" title="Not included in this assessment clone" className="block cursor-not-allowed whitespace-nowrap rounded-lg px-3 py-2.5 opacity-50">{item.label}</span>
+          ),
+        )}
       </div>
     </details>
   );
 }
 
 const apps = [
-  ["Meetings", Video, "/dashboard"], ["Chat", MessagesSquare, "/chat"], ["Phone", Phone, ""],
-  ["Mail & Calendar", Mail, "/calendar"], ["Scheduler", CalendarClock, "/scheduler"], ["Whiteboard", Presentation, ""],
+  ["Meetings", Video, "/meetings"], ["Chat", MessagesSquare, "/chat"], ["Phone", Phone, ""],
+  ["Mail & Calendar", Mail, "/calendar"], ["Scheduler", CalendarClock, "/scheduler"], ["Whiteboard", Presentation, "/whiteboards"],
   ["Clips", PlaySquare, ""], ["Rooms", Monitor, ""], ["Zoom Marketplace", AppWindow, ""],
 ] as const;
 
@@ -89,7 +93,7 @@ export default function LandingHeader() {
               <button type="button" data-trigger="apps" aria-label="Open Zoom Workplace apps" aria-expanded={open === "apps"} onClick={() => setOpen(open === "apps" ? null : "apps")} className="grid size-9 place-items-center rounded-lg hover:bg-white/15 aria-expanded:bg-white/15"><Grip size={19}/></button>
               {open === "apps" && <section aria-label="Zoom Workplace apps" className="absolute right-2 top-full mt-0 w-[min(400px,calc(100vw-16px))] overflow-y-auto rounded-xl bg-white text-[#02052f] shadow-xl sm:right-0 sm:mt-5 max-h-[calc(100dvh-84px)]">
                 <div className="flex justify-between px-5 pt-5"><strong className="text-lg">Zoom Workplace</strong><Link href="/wc/home" className="self-center text-xs">View All</Link></div>
-                <div className="grid grid-cols-3 px-2">{apps.map(([label, Icon, href]) => <Link key={label} href={href} className="flex h-[89px] flex-col items-center justify-center gap-2 rounded-xl text-center text-xs hover:bg-blue-50"><Icon size={23} className="text-zoom-blue"/>{label}</Link>)}</div>
+                <div className="grid grid-cols-3 px-2">{apps.map(([label, Icon, href]) => href ? <Link key={label} href={href} className="flex h-[89px] flex-col items-center justify-center gap-2 rounded-xl text-center text-xs hover:bg-blue-50"><Icon size={23} className="text-zoom-blue"/>{label}</Link> : <span key={label} aria-disabled="true" title="Not included in this assessment clone" className="flex h-[89px] cursor-not-allowed flex-col items-center justify-center gap-2 rounded-xl text-center text-xs opacity-50"><Icon size={23} className="text-zoom-blue"/>{label}</span>)}</div>
                 <div className="border-t bg-slate-50 p-5">
                   <div className="grid grid-cols-3 text-center text-xs">
                     <details><summary className="flex cursor-pointer list-none flex-col items-center gap-2"><span className="grid size-10 place-items-center rounded-xl bg-orange-500 text-white"><Video size={20}/></span>New Meeting ⌄</summary><div className="mt-2 grid gap-2">{[["With Video On", "video-on"], ["With Video Off", "video-off"], ["Screen Share Only", "screen-share"]].map(([label, mode]) => <Link key={mode} href={`/dashboard?host=${mode}`}>{label}</Link>)}</div></details>
@@ -104,7 +108,7 @@ export default function LandingHeader() {
               <button data-trigger="account" aria-label="Account menu" aria-expanded={open === "account"} onClick={() => setOpen(open === "account" ? null : "account")} className="grid size-10 place-items-center rounded-full bg-blue-700 font-medium">{initials}</button>
               {open === "account" && <section aria-label="Account" className="absolute right-2 top-full w-[min(280px,95vw)] rounded-3xl bg-white p-3 text-[#02052f] shadow-xl sm:right-0 sm:mt-5">
                 <Link href="/dashboard" className="flex items-center gap-3 rounded-xl bg-blue-50 p-3 font-semibold"><span className="grid size-10 place-items-center rounded-full bg-zoom-blue text-sm text-white">{initials}</span>{user?.name}</Link>
-                <div className="my-5 flex flex-col divide-y font-semibold">{[["Settings", "/wc/home?settings=1"], ["Add Account", "/login"], ["Web App", "/wc/home"]].map(([label, href]) => <Link key={label} href={href} className="px-3 py-2 hover:bg-blue-50">{label}</Link>)}<button className="px-3 py-2 text-left hover:bg-blue-50" onClick={async () => { try { await logout(); setOpen(null); } catch { setLogoutError("Could not sign out. Try again."); } }}>Sign Out</button></div>
+                <div className="my-5 flex flex-col divide-y font-semibold">{[["Settings", "/settings"], ["Profile", "/profile"], ["Web App", "/wc/home"]].map(([label, href]) => <Link key={label} href={href} className="px-3 py-2 hover:bg-blue-50">{label}</Link>)}<button className="px-3 py-2 text-left hover:bg-blue-50" onClick={async () => { try { await logout(); setOpen(null); } catch { setLogoutError("Could not sign out. Try again."); } }}>Sign Out</button></div>
                 {logoutError && <p role="alert">{logoutError}</p>}
                 <div className="mt-12 flex items-center gap-4 rounded-xl bg-blue-50 px-4 py-3"><Download size={22}/><span><small>Install on desktop</small><strong className="block">Download center</strong></span></div>
               </section>}

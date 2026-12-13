@@ -9,19 +9,19 @@ import Navbar, { type HostMode } from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import MeetingCard from "@/components/MeetingCard";
 import LandingFooter from "@/components/landing/LandingFooter";
-import Modal from "@/components/Modal";
+{}
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import type { Meeting } from "@/lib/types";
 
-type ModalKind = "settings" | null;
+{}
 
 export default function DashboardPage() {
   const { user, loading, sessionError, refreshSession } = useAuth();
   const router = useRouter();
   const [upcoming, setUpcoming] = useState<Meeting[]>([]);
   const [recent, setRecent] = useState<Meeting[]>([]);
-  const [modal, setModal] = useState<ModalKind>(null);
+{}
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
   const [loadingMeetings, setLoadingMeetings] = useState(true);
@@ -49,8 +49,7 @@ export default function DashboardPage() {
     if (query.has("schedule")) {
       router.replace("/meeting/schedule");
     } else if (query.has("settings")) {
-      setModal("settings");
-      window.history.replaceState(window.history.state, "", "/dashboard");
+      router.replace("/settings");
     }
   }, [router]);
 
@@ -85,7 +84,7 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-white text-zoom-dark">
-      <Navbar onSettings={() => setModal("settings")} onSchedule={() => { if (user) router.push("/meeting/schedule"); else void refreshSession(); }} onHost={startInstantMeeting} />
+      <Navbar onSchedule={() => { if (user) router.push("/meeting/schedule"); else void refreshSession(); }} onHost={startInstantMeeting} />
       <div className="lg:grid lg:grid-cols-[clamp(215px,22vw,300px)_minmax(0,1fr)]">
         <Sidebar />
         <main id="overview" className="mx-auto w-full max-w-[1440px] scroll-mt-28 px-4 pb-14 pt-7 sm:px-8 sm:pt-10">
@@ -113,11 +112,11 @@ export default function DashboardPage() {
                 <Link href="/profile" className="zoom-portal-blue block rounded-xl px-3 py-2 text-center text-sm text-white">Upgrade today</Link>
               </section>
               <section id="recent" className="zoom-portal-card scroll-mt-28 p-6">
-                <h2 className="border-b border-zoom-border pb-4 text-2xl font-bold">Recent activity</h2>
+                <h2 className="border-b border-zoom-border pb-4 text-2xl font-bold">Previous meetings</h2>
                 <div className="my-4 grid gap-3 sm:grid-cols-3">
-                  {[["Recordings", ""], ["Summaries", ""], ["My Notes", ""]].map(([label, href]) => <Link key={label} href={href} className="flex items-center gap-2 rounded-2xl border border-zoom-border px-3 py-4 text-sm font-semibold hover:bg-blue-50"><History size={17} className="text-zoom-blue" aria-hidden />{label}</Link>)}
+                  {[["Summaries", "/summaries"], ["My Notes", "/notes"], ["Whiteboards", "/whiteboards"]].map(([label, href]) => <Link key={label} href={href} className="flex items-center gap-2 rounded-2xl border border-zoom-border px-3 py-4 text-sm font-semibold hover:bg-blue-50"><History size={17} className="text-zoom-blue" aria-hidden />{label}</Link>)}<span aria-disabled="true" title="Not included in this assessment clone" className="flex cursor-not-allowed items-center gap-2 rounded-2xl border border-zoom-border px-3 py-4 text-sm font-semibold opacity-50"><History size={17} className="text-zoom-blue" aria-hidden />Recordings</span>
                 </div>
-                {recent.length > 0 ? <div className="divide-y divide-zoom-border">{recent.map(meeting => <MeetingCard key={meeting.id} meeting={meeting} showStart={meeting.status !== "ended"} />)}</div> : <p className="text-sm text-zoom-grey">No recent meetings</p>}
+                {recent.length > 0 ? <div className="divide-y divide-zoom-border">{recent.map(meeting => <MeetingCard key={meeting.id} meeting={meeting} onDeleted={deleted => setRecent(rows => rows.filter(row => row.id !== deleted.id))} />)}</div> : <p className="text-sm text-zoom-grey">No previous meetings yet. Meetings you host or join will appear here.</p>}
               </section>
             </div>
             <div className="order-1 grid min-w-0 gap-6 xl:order-none">
@@ -137,7 +136,7 @@ export default function DashboardPage() {
               </section>
               <section id="upcoming" className="zoom-portal-card scroll-mt-28 p-5 sm:p-6">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="text-2xl font-bold">Meetings</h2><Link href="#recent" className="text-sm text-zoom-blue">Visit Meetings</Link></div>
-                {!user ? <p className="text-sm text-zoom-grey">Connect to view your meetings.</p> : loadingMeetings ? <p role="status" className="text-sm text-zoom-grey">Loading meetings…</p> : upcoming.length ? <div className="divide-y divide-zoom-border">{upcoming.map(meeting => <MeetingCard key={meeting.id} meeting={meeting} compact showStart />)}</div> : <p className="zoom-portal-soft rounded-lg p-2 font-semibold">No Upcoming Meetings</p>}
+                {!user ? <p className="text-sm text-zoom-grey">Connect to view your meetings.</p> : loadingMeetings ? <p role="status" className="text-sm text-zoom-grey">Loading meetings…</p> : upcoming.length ? <div className="divide-y divide-zoom-border">{upcoming.map(meeting => <MeetingCard key={meeting.id} meeting={meeting} compact onDeleted={deleted => setUpcoming(rows => rows.filter(row => row.id !== deleted.id))} />)}</div> : <p className="zoom-portal-soft rounded-lg p-2 font-semibold">No Upcoming Meetings</p>}
                 <div className="mt-4 text-center"><Link href="/test" className="zoom-portal-soft inline-block rounded-xl px-3 py-1.5 text-sm text-zoom-blue">Test Audio and Video</Link></div>
               </section>
             </div>
@@ -145,7 +144,7 @@ export default function DashboardPage() {
         </main>
       </div>
       <LandingFooter portal />
-      {modal === "settings" && <Modal title="Settings" onClose={() => setModal(null)}><p className="text-sm text-slate-600">Microphone and camera controls are available in the meeting room.</p></Modal>}
+{null}
     </div>
   );
 }

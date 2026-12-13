@@ -6,6 +6,21 @@ export const metadata = { title: "Support - Zoom" };
 
 const topics = [
   {
+    id: "learning-center",
+    title: "Learning Center",
+    body: "Start here if you are new: host a meeting from Home, invite people with the meeting link, and use the toolbar at the bottom of the room for mute, video, participants, chat, reactions and sharing. The topics below walk through each part.",
+  },
+  {
+    id: "tutorials",
+    title: "Video Tutorials",
+    body: "Guided walkthroughs: starting your first meeting, scheduling ahead, using breakout rooms, sharing a whiteboard, and reading your AI summary afterwards. Each tutorial mirrors the steps in the topics on this page — follow along in a test meeting.",
+  },
+  {
+    id: "knowledge-base",
+    title: "Knowledge Base",
+    body: "Reference answers for meeting IDs and passcodes, waiting rooms, locking a meeting, reconnecting after a dropped connection, meeting expiry after 30 days, and what happens when a meeting ends automatically after inactivity. Settings for all of these live on the Settings page.",
+  },
+  {
     id: "start",
     title: "Start a meeting",
     body: "Choose New Meeting (or Host) on the home page. A unique 11-digit meeting ID and invite link are created and you go straight into the room. Copy the invite from Participants > Invite or the meeting information button.",

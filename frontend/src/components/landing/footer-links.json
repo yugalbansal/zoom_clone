@@ -8,7 +8,7 @@
       },
       {
         "label": "Meetings",
-        "href": "/dashboard"
+        "href": "/meetings"
       },
       {
         "label": "Phone",
@@ -28,7 +28,7 @@
       },
       {
         "label": "Whiteboard",
-        "href": "/wc/home"
+        "href": "/whiteboards"
       },
       {
         "label": "Scheduler",

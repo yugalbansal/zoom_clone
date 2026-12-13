@@ -10,6 +10,7 @@ from sqlalchemy import and_, delete, exists, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import get_settings
 from app.models.meeting import Meeting
 from app.models.meeting_notes import MeetingFeedback, MeetingNote
 from app.models.participant import MeetingRemoval, Participant
@@ -92,6 +93,9 @@ def _recurrence_time(start, rule: str, every: int, index: int):
 
 
 def create_instant_meeting(db: Session, host: User, title: str | None) -> Meeting:
+    from app.services import settings as settings_service
+
+    host_settings = settings_service.get_settings(host)
     meeting = Meeting(
         host_id=host.id,
         type="instant",
@@ -100,10 +104,52 @@ def create_instant_meeting(db: Session, host: User, title: str | None) -> Meetin
         start_time=utcnow(),
         duration_minutes=60,
         status="live",
+        last_started_at=utcnow(),
         # Zoom protects instant meetings with a passcode by default; the
-        # invite link carries it, so link joiners are never asked.
-        passcode=generate_passcode(),
+        # invite link carries it, so link joiners are never asked. The
+        # host's settings can turn that (and the other defaults) off.
+        passcode=generate_passcode() if host_settings["passcode_default"] else "",
+        waiting_room_enabled=bool(host_settings["waiting_room_default"]),
+        host_video_on=bool(host_settings["host_video_default"]),
+        participant_video_on=bool(host_settings["participant_video_default"]),
+        chat_enabled=bool(host_settings["chat_default"]),
+        join_anytime=bool(host_settings["join_before_host_default"]),
+        mute_on_entry=bool(host_settings["mute_on_entry_default"]),
+        notes_enabled=bool(host_settings["notes_transcribe"]),
+        ai_summary_enabled=bool(host_settings["ai_summary_default"]),
+        ai_questions_enabled=bool(host_settings["ai_questions_default"]),
     )
+    if host_settings["use_pmi_instant"] and host.personal_meeting_code:
+        existing = db.scalar(
+            select(Meeting).where(Meeting.meeting_code == host.personal_meeting_code)
+        )
+        if existing is not None:
+            if existing.status == "live":
+                return existing
+            # Revive the personal room as a fresh instant meeting.
+            db.execute(delete(Participant).where(Participant.meeting_id == existing.id))
+            db.execute(delete(MeetingRemoval).where(MeetingRemoval.meeting_id == existing.id))
+            existing.type = "instant"
+            existing.title = meeting.title
+            existing.start_time = meeting.start_time
+            existing.status = "live"
+            existing.last_started_at = meeting.last_started_at
+            existing.deleted_at = None
+            for field in (
+                "passcode", "waiting_room_enabled", "host_video_on",
+                "participant_video_on", "chat_enabled", "join_anytime",
+                "mute_on_entry", "notes_enabled", "ai_summary_enabled",
+                "ai_questions_enabled",
+            ):
+                setattr(existing, field, getattr(meeting, field))
+            db.commit()
+            db.refresh(existing)
+            return existing
+        meeting.meeting_code = host.personal_meeting_code
+        db.add(meeting)
+        db.commit()
+        db.refresh(meeting)
+        return meeting
     return _create_with_unique_code(db, meeting)
 
 
@@ -139,6 +185,30 @@ def schedule_meeting(db: Session, host: User, payload: ScheduleMeetingRequest) -
             status.HTTP_400_BAD_REQUEST,
             "Start time must be in the future",
         )
+    # Fields the caller did not send fall back to the host's settings
+    # defaults, so API clients and the schedule form behave the same.
+    from app.services import settings as settings_service
+
+    host_settings = settings_service.get_settings(host)
+    sent = payload.model_fields_set
+    fallbacks = {
+        "passcode_enabled": "passcode_default",
+        "waiting_room": "waiting_room_default",
+        "host_video_on": "host_video_default",
+        "participant_video_on": "participant_video_default",
+        "chat_enabled": "chat_default",
+        "join_anytime": "join_before_host_default",
+        "mute_on_entry": "mute_on_entry_default",
+        "notes_enabled": "notes_transcribe",
+        "ai_summary_enabled": "ai_summary_default",
+        "ai_questions_enabled": "ai_questions_default",
+        "use_personal_code": "use_pmi_schedule",
+    }
+    for field, setting_key in fallbacks.items():
+        if field not in sent:
+            setattr(payload, field, bool(host_settings[setting_key]))
+    if "duration_minutes" not in sent:
+        payload.duration_minutes = int(host_settings["scheduler_default_duration"])
     security = _security_fields(payload)
     rule = payload.recurrence or ""
     rule_text = (
@@ -238,6 +308,8 @@ def update_meeting(db: Session, user: User, raw_code: str, payload: UpdateMeetin
     meeting = get_meeting_by_code(db, raw_code)
     if meeting.host_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the host can edit this meeting")
+    if meeting.deleted_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
     if meeting.status == "ended":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
     data = payload.model_dump(exclude_unset=True)
@@ -279,38 +351,99 @@ def update_meeting(db: Session, user: User, raw_code: str, payload: UpdateMeetin
     return meeting
 
 
+# Zoom expires a scheduled meeting ID 30 days after its scheduled
+# time or last start; restarting inside the window extends it.
+MEETING_EXPIRY_DAYS = 30
+
+
+def meeting_expired(meeting: Meeting) -> bool:
+    """True when a scheduled meeting's ID has expired (30 days)."""
+    if meeting.type != "scheduled" or meeting.status == "live":
+        return False
+    from datetime import timedelta
+
+    reference = meeting.last_started_at or meeting.start_time
+    return utcnow() > reference + timedelta(days=MEETING_EXPIRY_DAYS)
+
+
+def meeting_restartable(meeting: Meeting) -> bool:
+    """An ended scheduled meeting the host may start again."""
+    return (
+        meeting.type == "scheduled"
+        and meeting.status == "ended"
+        and meeting.deleted_at is None
+        and not meeting_expired(meeting)
+    )
+
+
+def _restart_meeting(db: Session, meeting: Meeting) -> None:
+    """Start a fresh session of an ended scheduled meeting.
+
+    Stale participant rows close and prior-session removals clear, so
+    the new session starts clean (the passcode stays the same; the
+    host can rotate it by removing someone, as before).
+    """
+    from app.services import signaling
+
+    now = utcnow()
+    meeting.status = "live"
+    meeting.last_started_at = now
+    for participant in db.scalars(
+        select(Participant).where(
+            Participant.meeting_id == meeting.id, Participant.left_at.is_(None)
+        )
+    ):
+        participant.left_at = now
+    db.execute(delete(MeetingRemoval).where(MeetingRemoval.meeting_id == meeting.id))
+    signaling.registry.forget_meeting(meeting.meeting_code)
+    db.commit()
+
+
 def delete_meeting(db: Session, user: User, raw_code: str) -> Meeting:
     meeting = get_meeting_by_code(db, raw_code)
     if meeting.host_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the host can delete this meeting")
+    if meeting.deleted_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
     if meeting.status == "live":
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "End the meeting before deleting it",
         )
-    db.delete(meeting)
+    # Soft delete: the meeting disappears for the host and its link
+    # dies, but participants keep their history (and notes).
+    meeting.deleted_at = utcnow()
     db.commit()
+    from app.services import signaling
+
+    signaling.registry.forget_meeting(meeting.meeting_code)
     return meeting
 
 
 def list_upcoming(db: Session, user: User) -> list[Meeting]:
-    return list(
-        db.scalars(
-            select(Meeting)
-            .options(joinedload(Meeting.host))
-            .where(
-                Meeting.host_id == user.id,
-                Meeting.type == "scheduled",
-                Meeting.status == "scheduled",
-                Meeting.start_time > utcnow(),
-            )
-            .order_by(Meeting.start_time.asc())
+    """Zoom's Upcoming: the host's live and not-yet-started meetings,
+    including scheduled meetings whose time passed without starting."""
+    meetings = db.scalars(
+        select(Meeting)
+        .options(joinedload(Meeting.host))
+        .where(
+            Meeting.host_id == user.id,
+            Meeting.deleted_at.is_(None),
+            Meeting.status.in_(("scheduled", "live")),
         )
+        .order_by(Meeting.start_time.asc())
     )
+    return [meeting for meeting in meetings if not meeting_expired(meeting)]
 
 
 def list_recent(db: Session, user: User) -> list[Meeting]:
-    """Meetings the user hosted that ended, plus meetings they joined."""
+    """Zoom's Previous: meetings that already happened.
+
+    The host's ended (and expired) meetings plus anything the user
+    joined. Deleted meetings vanish for the host but stay in a
+    participant's history; a live meeting the host is running belongs
+    to Upcoming, not here.
+    """
     joined = exists().where(
         Participant.meeting_id == Meeting.id,
         Participant.user_id == user.id,
@@ -320,22 +453,29 @@ def list_recent(db: Session, user: User) -> list[Meeting]:
         MeetingRemoval.meeting_id == Meeting.id,
         MeetingRemoval.user_id == user.id,
     )
-    return list(
-        db.scalars(
-            select(Meeting)
-            .options(joinedload(Meeting.host))
-            .where(
-                or_(
-                    and_(Meeting.host_id == user.id, Meeting.status.in_(("scheduled", "ended"))),
-                    joined,
-                ),
-                ~removed,
-                Meeting.start_time <= utcnow(),
-            )
-            .order_by(Meeting.start_time.desc())
-            .limit(20)
+    candidates = db.scalars(
+        select(Meeting)
+        .options(joinedload(Meeting.host))
+        .where(
+            or_(Meeting.host_id == user.id, joined),
+            ~removed,
         )
     )
+    previous: list[Meeting] = []
+    for meeting in candidates:
+        if meeting.host_id == user.id:
+            if meeting.deleted_at is not None:
+                continue
+            if meeting.status == "live":
+                continue
+            if meeting.status == "scheduled" and not meeting_expired(meeting):
+                continue
+        previous.append(meeting)
+    previous.sort(
+        key=lambda meeting: meeting.last_started_at or meeting.start_time,
+        reverse=True,
+    )
+    return previous[:20]
 
 
 def passcode_ok(meeting: Meeting, supplied: str = "", pwd: str = "") -> bool:
@@ -423,6 +563,13 @@ def record_removal(db: Session, meeting: Meeting, user_id: int) -> str:
     fresh guest/account identity must not be able to reuse them.
     Returns the new passcode so the host can share a fresh invite.
     """
+    # Host setting "allow removed participants to rejoin": the removal
+    # lasts only for this session and the passcode is left alone, so
+    # the person can come back with the same invite (Zoom behaviour).
+    from app.services import settings as settings_service
+
+    if settings_service.settings_for_user_id(db, meeting.host_id)["allow_removed_rejoin"]:
+        return meeting.passcode
     existing = db.scalar(
         select(MeetingRemoval).where(
             MeetingRemoval.meeting_id == meeting.id,
@@ -513,10 +660,32 @@ def join_meeting(
     them (enforced again on the WebSocket handshake).
     """
     meeting = get_meeting_by_code(db, raw_code)
-    if meeting.status == "ended":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
-
+    if meeting.deleted_at is not None:
+        raise HTTPException(
+            status.HTTP_410_GONE, "This meeting was deleted by the host"
+        )
+    if meeting_expired(meeting):
+        raise HTTPException(status.HTTP_410_GONE, "This meeting has expired")
     is_host = meeting.host_id == user.id
+    if meeting.status == "ended":
+        if meeting_restartable(meeting) and (is_host or meeting.join_anytime):
+            _restart_meeting(db, meeting)
+        elif meeting_restartable(meeting):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "This meeting has ended. Ask the host to start it again.",
+            )
+        else:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
+    # Host setting: only signed-in accounts may join (guests refused).
+    if not is_host and (user.email or "").endswith("@guest.invalid"):
+        from app.services import settings as settings_service
+
+        if settings_service.settings_for_user_id(db, meeting.host_id)["authenticated_only_join"]:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Only signed-in users can join this meeting",
+            )
     if is_removed(db, meeting, user):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
@@ -547,13 +716,21 @@ def join_meeting(
         meeting, "waiting_room_enabled", bool(meeting.waiting_room_enabled)
     )
     locked = _live_room_flag(meeting, "locked", bool(meeting.locked))
+    # A participant whose connection dropped (rather than who chose
+    # Leave) gets a short grace window to reconnect to a locked
+    # meeting; the passcode and removal checks above still apply.
+    from app.services import signaling
+
+    in_grace = signaling.registry.drop_within_grace(
+        meeting.meeting_code, user.id, get_settings().reconnect_grace_seconds
+    )
     if not live:
         if not passcode_already_verified(db, meeting, user):
             _check_passcode(meeting, passcode, is_host=is_host, pwd=pwd)
-        if locked and not is_host:
+        if locked and not is_host and not in_grace:
             raise HTTPException(status.HTTP_423_LOCKED, "This meeting is locked")
     if active is None:
-        admission = "waiting" if waiting_enabled and not is_host else "admitted"
+        admission = "waiting" if waiting_enabled and not is_host and not in_grace else "admitted"
         db.add(
             Participant(
                 meeting_id=meeting.id,
@@ -568,10 +745,13 @@ def join_meeting(
         active.display_name = display_name.strip()
         active.role = "host" if is_host else "participant"
         active.passcode_hash = _passcode_fingerprint(meeting)
-        if not live and not is_host and waiting_enabled:
+        if not live and not is_host and waiting_enabled and not in_grace:
             active.admission = "waiting"
+        if in_grace:
+            active.admission = "admitted"
     if meeting.status == "scheduled" and (is_host or meeting.join_anytime):
         meeting.status = "live"
+        meeting.last_started_at = utcnow()
     db.commit()
     db.refresh(meeting)
     return meeting, _is_waiting(db, meeting.id, user.id, meeting.meeting_code)
@@ -595,6 +775,10 @@ def leave_meeting(db: Session, user: User, raw_code: str) -> Meeting:
     )
     if active is not None:
         active.left_at = utcnow()
+    # A deliberate Leave earns no reconnect grace in a locked meeting.
+    from app.services import signaling
+
+    signaling.registry.clear_drop(meeting.meeting_code, user.id)
     db.commit()
     db.refresh(meeting)
     return meeting
@@ -708,6 +892,15 @@ def save_note(db: Session, user: User, raw_code: str, content: str, transcript: 
     if note is None:
         note = MeetingNote(meeting_id=meeting.id, user_id=user.id)
         db.add(note)
+    # Host setting: participants may take notes without keeping a
+    # transcript when transcription is not allowed for them.
+    if meeting.host_id != user.id:
+        from app.services import settings as settings_service
+
+        if not settings_service.settings_for_user_id(db, meeting.host_id)[
+            "notes_transcription_allowed"
+        ]:
+            transcript = note.transcript or ""
     note.content = content
     note.transcript = transcript
     note.updated_at = utcnow()
@@ -729,6 +922,13 @@ def list_notes(db: Session, user: User) -> list[tuple[Meeting, MeetingNote]]:
 def add_feedback(db: Session, user: User, raw_code: str, rating: str, comment: str) -> MeetingFeedback:
     meeting = get_meeting_by_code(db, raw_code)
     _ensure_member(db, meeting, user)
+    # Host setting: the end-of-meeting feedback survey can be off.
+    from app.services import settings as settings_service
+
+    if not settings_service.settings_for_user_id(db, meeting.host_id)["feedback_survey"]:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "The host has turned off the feedback survey"
+        )
     existing = db.scalar(
         select(MeetingFeedback).where(
             MeetingFeedback.meeting_id == meeting.id,
