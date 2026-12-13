@@ -19,6 +19,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, meetingSocketUrl } from "./api";
+import {
+  capIndexForPeerCount,
+  decideStep,
+  LADDER,
+  PAUSED_STEP,
+  receiverPauseDecision,
+  receiverQuality,
+  SHARE_LADDER,
+  type LinkQuality,
+} from "./adaptive";
 import type { ChatMessage, MeetingPermissions, RoomPeer, WhiteboardStroke } from "./types";
 
 export const DEFAULT_PERMISSIONS: MeetingPermissions = {
@@ -29,6 +39,10 @@ export const DEFAULT_PERMISSIONS: MeetingPermissions = {
   share_multiple: false,
   // Participants view a shared whiteboard; the host can let them draw.
   whiteboard: false,
+  // Only the host starts a whiteboard unless the host allows everyone.
+  whiteboard_share: false,
+  share_takeover_all: false,
+  rename_participants: true,
   captions: true,
   notes: true,
   ai_summary: true,
@@ -78,11 +92,28 @@ interface UseWebRtcOptions {
   onChat: (message: ChatMessage) => void;
   onMuteAll: (fromName: string) => void;
   onRemoved: (message: string) => void;
-  onMeetingEnded: () => void;
-  onError: (message: string) => void;
+  /** Why the meeting ended: host-ended, host-disconnected, idle, ... */
+  onMeetingEnded: (reason: string) => void;
+  /** The meeting is locked; reconnecting will not help until unlocked. */
+  onLocked?: () => void;
+  /** The meeting has been inactive; it ends at endsAt unless extended. */
+  onIdleWarning?: (seconds: number, endsAt: number) => void;
+  onIdleCancelled?: () => void;
+  /** Only one person remains; the meeting ends at endsAt. */
+  onSingleWarning?: (endsAt: number) => void;
+  onSingleCancelled?: () => void;
+  /** The meeting is near its maximum duration. */
+  onMaxWarning?: (endsAt: number) => void;
+  onError: (message: string, code?: string) => void;
   onWaiting?: () => void;
   onAdmitted?: () => void;
-  onHandRaised?: (peerId: string, raised: boolean) => void;
+  onHandRaised?: (peerId: string, raised: boolean, displayName: string) => void;
+  /** The host lowered this participant's hand. */
+  onHandLowered?: (fromName: string) => void;
+  /** The host cleared all hands and feedback in this session. */
+  onFeedbackCleared?: () => void;
+  /** The host asked this participant to unmute. */
+  onAskUnmute?: (fromName: string) => void;
   onChatEnabled?: (enabled: boolean) => void;
   onReaction?: (displayName: string, emoji: string) => void;
   onCaption?: (peerId: string, displayName: string, text: string, final: boolean) => void;
@@ -101,6 +132,8 @@ interface UseWebRtcOptions {
   onPeerWaiting?: (displayName: string) => void;
   /** The shared whiteboard opened or closed for everyone. */
   onWhiteboardShare?: (enabled: boolean, byName: string, bySelf: boolean) => void;
+  onAiRequested?: (name: string) => void;
+  onAiRequestSent?: () => void;
   onReactionShown?: (peerId: string, emoji: string) => void;
   /** Removal rotated the passcode; owner-only fresh invite secrets. */
   onPasscodeRotated?: (passcode: string, numericPasscode: string, invitePwd: string) => void;
@@ -113,8 +146,12 @@ interface ServerPeer {
   muted: boolean;
   video_off: boolean;
   hand_raised?: boolean;
+  hand_order?: number | null;
+  feedback?: string | null;
+  reaction?: string | null;
   admission?: "admitted" | "waiting";
   group?: number;
+  assigned_group?: number | null;
   sharing?: boolean;
   owner?: boolean;
 }
@@ -129,8 +166,12 @@ function toRoomPeer(peer: ServerPeer): RoomPeer {
     muted: peer.muted,
     videoOff: peer.video_off,
     handRaised: Boolean(peer.hand_raised),
+    handOrder: peer.hand_order ?? null,
+    feedback: peer.feedback ?? null,
+    reaction: peer.reaction ?? null,
     admission: peer.admission ?? "admitted",
     group: peer.group ?? 0,
+    assignedGroup: peer.assigned_group ?? null,
     sharing: Boolean(peer.sharing),
     owner: Boolean(peer.owner),
   };
@@ -148,10 +189,34 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const [waitingPeers, setWaitingPeers] = useState<RoomPeer[]>([]);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [permissions, setPermissions] = useState<MeetingPermissions>(DEFAULT_PERMISSIONS);
+  const [roomPolicies, setRoomPolicies] = useState({
+    chatWith: "everyone" as "everyone" | "host_only",
+    reactionsEnabled: true,
+    reactionsAllowed: [] as string[],
+    breakoutEnabled: true,
+    aiQuestionsWho: "everyone" as "everyone" | "host_only",
+    aiSummaryShare: "everyone" as "host_only" | "hosts" | "everyone",
+    feedbackEnabled: true,
+    aiParticipantsCanRequest: true,
+  });
   const [breakoutRooms, setBreakoutRooms] = useState<string[]>([]);
   const [selfGroup, setSelfGroup] = useState(0);
+  const [breakoutOptions, setBreakoutOptions] = useState({ auto_move: false, allow_return: true, allow_choose: false, auto_return: false });
+  const [selfAssignedGroup, setSelfAssignedGroup] = useState<number | null>(null);
+  const [breakoutClosingEndsAt, setBreakoutClosingEndsAt] = useState<number | null>(null);
   const [selfOwner, setSelfOwner] = useState(false);
   const [whiteboardOpenBy, setWhiteboardOpenBy] = useState<string | null>(null);
+  // Weak-network adaptation state.
+  const [dataSaver, setDataSaverState] = useState(() => {
+    try { return localStorage.getItem("zoomclone-data-saver") === "on"; } catch { return false; }
+  });
+  const [linkQuality, setLinkQuality] = useState<Record<string, LinkQuality>>({});
+  const [selfLinkQuality, setSelfLinkQuality] = useState<LinkQuality>("good");
+  const [selfVideoPausedWeak, setSelfVideoPausedWeak] = useState(false);
+  const [peerPausedByReceiver, setPeerPausedByReceiver] = useState<Record<string, boolean>>({});
+  const [selfHandRaised, setSelfHandRaised] = useState(false);
+  const [selfHandOrder, setSelfHandOrder] = useState<number | null>(null);
+  const [selfFeedback, setSelfFeedback] = useState<string | null>(null);
   const [linkStates, setLinkStates] = useState<Record<string, PeerLinkState>>({});
   const [relayAvailable, setRelayAvailable] = useState(false);
   const [reconnectFailed, setReconnectFailed] = useState(false);
@@ -198,6 +263,240 @@ export function useWebRtc(options: UseWebRtcOptions) {
     return false;
   }, []);
 
+  // Activity heartbeat inputs: any pointer/key interaction counts,
+  // and the page reports whether the local user is speaking. The
+  // server uses these to tell a live meeting from a forgotten one.
+  const interactedRef = useRef(false);
+  const speakingRef = useRef(false);
+  const setSpeaking = useCallback((speaking: boolean) => { speakingRef.current = speaking; }, []);
+  const activeSpeakerRef = useRef<string | null>(null);
+  const setActiveSpeaker = useCallback((peerId: string | null) => { activeSpeakerRef.current = peerId; }, []);
+  const dataSaverRef = useRef(dataSaver);
+  dataSaverRef.current = dataSaver;
+  const setDataSaver = useCallback((enabled: boolean) => {
+    setDataSaverState(enabled);
+    try { localStorage.setItem("zoomclone-data-saver", enabled ? "on" : "off"); } catch { /* storage unavailable */ }
+  }, []);
+  const extendIdle = useCallback(() => send({ type: "idle-extend" }), [send]);
+  const requestAi = useCallback(() => send({ type: "ai-request" }), [send]);
+
+  // TURN relay byte accounting: cumulative relay bytes per peer
+  // connection, reported to the server as deltas every minute so
+  // relay traffic can be estimated for operations.
+  const relayTotalsRef = useRef<Map<string, number>>(new Map());
+  const flushRelayUsage = useCallback(async (peerId?: string) => {
+    const peerIds = peerId ? [peerId] : Array.from(connectionsRef.current.keys());
+    let delta = 0;
+    for (const id of peerIds) {
+      const connection = connectionsRef.current.get(id);
+      if (!connection) continue;
+      try {
+        const stats = await connection.getStats();
+        let total = 0;
+        stats.forEach(report => {
+          if (report.type !== "candidate-pair") return;
+          const pair = report as RTCIceCandidatePairStats;
+          if (!pair.nominated && pair.state !== "succeeded") return;
+          const local = pair.localCandidateId ? stats.get(pair.localCandidateId) as { candidateType?: string } | undefined : undefined;
+          const remote = pair.remoteCandidateId ? stats.get(pair.remoteCandidateId) as { candidateType?: string } | undefined : undefined;
+          if (local?.candidateType === "relay" || remote?.candidateType === "relay") {
+            total += (pair.bytesSent ?? 0) + (pair.bytesReceived ?? 0);
+          }
+        });
+        const previous = relayTotalsRef.current.get(id) ?? 0;
+        if (total > previous) delta += total - previous;
+        relayTotalsRef.current.set(id, total);
+      } catch {
+        // Stats are best-effort; a closed connection just skips.
+      }
+    }
+    if (delta > 0) send({ type: "turn-usage", bytes: Math.round(delta) });
+  }, [send]);
+
+  useEffect(() => {
+    function markInteracted() { interactedRef.current = true; }
+    window.addEventListener("pointerdown", markInteracted);
+    window.addEventListener("keydown", markInteracted);
+    const heartbeat = window.setInterval(() => {
+      send({ type: "activity", interacted: interactedRef.current, speaking: speakingRef.current });
+      interactedRef.current = false;
+    }, 30000);
+    const usage = window.setInterval(() => { void flushRelayUsage(); }, 60000);
+    return () => {
+      window.removeEventListener("pointerdown", markInteracted);
+      window.removeEventListener("keydown", markInteracted);
+      window.clearInterval(heartbeat);
+      window.clearInterval(usage);
+    };
+  }, [send, flushRelayUsage]);
+
+  // ---- Weak-network adaptation -------------------------------------
+  // Per-connection ladder state, receiver requests from peers, and
+  // the stats loop that drives both. Decision logic lives in
+  // adaptive.ts (pure, unit-tested); this is the browser plumbing.
+  const adaptiveRef = useRef<Map<string, { step: number; goodStreak: number; poorStreak: number; freezeCount: number; packetsLost: number; packetsReceived: number; lastQualitySent: string }>>(new Map());
+  const receiverRequestsRef = useRef<Map<string, "ok" | "low" | "pause">>(new Map());
+  const selfSharingRef = useRef(false);
+  const peersRef = useRef<RoomPeer[]>([]);
+  const slowNetworkCapRef = useRef(0);
+
+  const applySenderParams = useCallback(async (peerId: string) => {
+    const connection = connectionsRef.current.get(peerId);
+    const state = adaptiveRef.current.get(peerId);
+    if (!connection || !state) return;
+    const sender = connection.getSenders().find(item => item.track?.kind === "video");
+    if (!sender) return;
+    const requests = Array.from(receiverRequestsRef.current.values());
+    const receiverPause = requests.includes("pause");
+    const receiverLow = requests.includes("low");
+    const sharing = selfSharingRef.current;
+    const ladder = sharing ? SHARE_LADDER : LADDER;
+    const stepIndex = Math.min(state.step, ladder.length - 1);
+    const step = ladder[stepIndex];
+    const paused = !sharing && (state.step >= PAUSED_STEP || receiverPause);
+    const effective = !sharing && receiverLow && stepIndex < 2 ? LADDER[2] : step;
+    try {
+      const params = sender.getParameters();
+      params.encodings = [{
+        ...(params.encodings?.[0] ?? {}),
+        maxBitrate: paused ? undefined : effective.maxBitrate,
+        scaleResolutionDownBy: effective.scaleResolutionDownBy,
+        maxFramerate: effective.maxFramerate,
+        active: !paused,
+      }];
+      params.degradationPreference = "balanced";
+      await sender.setParameters(params);
+    } catch {
+      // Some browsers reject parameter changes mid-negotiation; the
+      // next stats tick retries.
+    }
+  }, []);
+
+  const runAdaptiveTick = useCallback(async () => {
+    const peerIds = Array.from(connectionsRef.current.keys());
+    if (peerIds.length === 0) return;
+    const anyoneSharing = selfSharingRef.current || peersRef.current.some(peer => peer.sharing);
+    const cap = Math.max(
+      capIndexForPeerCount(peerIds.length),
+      dataSaverRef.current ? 2 : 0,
+      slowNetworkCapRef.current,
+      anyoneSharing && !selfSharingRef.current ? 1 : 0,
+    );
+    let worstStep = 0;
+    let allPaused = peerIds.length > 0;
+    for (const peerId of peerIds) {
+      const connection = connectionsRef.current.get(peerId);
+      if (!connection) continue;
+      let state = adaptiveRef.current.get(peerId);
+      if (!state) {
+        state = { step: cap, goodStreak: 0, poorStreak: 0, freezeCount: 0, packetsLost: 0, packetsReceived: 0, lastQualitySent: "ok" };
+        adaptiveRef.current.set(peerId, state);
+      }
+      try {
+        const stats = await connection.getStats();
+        let availableOutgoingBitrate = 0;
+        let roundTripTime = 0;
+        let qualityLimitationReason: string | undefined;
+        let fractionLost = 0;
+        let jitter = 0;
+        let freezeDelta = 0;
+        let inboundFractionLost = 0;
+        stats.forEach(report => {
+          if (report.type === "candidate-pair") {
+            const pair = report as RTCIceCandidatePairStats;
+            if (pair.nominated || pair.state === "succeeded") {
+              availableOutgoingBitrate = pair.availableOutgoingBitrate ?? 0;
+              roundTripTime = pair.currentRoundTripTime ?? 0;
+            }
+          } else if (report.type === "outbound-rtp" && report.kind === "video") {
+            qualityLimitationReason = (report as { qualityLimitationReason?: string }).qualityLimitationReason;
+          } else if (report.type === "remote-inbound-rtp" && report.kind === "video") {
+            fractionLost = (report as { fractionLost?: number }).fractionLost ?? 0;
+          } else if (report.type === "inbound-rtp" && report.kind === "video") {
+            const inbound = report as RTCInboundRtpStreamStats & { freezeCount?: number };
+            jitter = inbound.jitter ?? 0;
+            const freezes = inbound.freezeCount ?? 0;
+            freezeDelta = Math.max(0, freezes - state.freezeCount);
+            state.freezeCount = freezes;
+            const lost = inbound.packetsLost ?? 0;
+            const received = inbound.packetsReceived ?? 0;
+            const lostDelta = Math.max(0, lost - state.packetsLost);
+            const receivedDelta = Math.max(0, received - state.packetsReceived);
+            inboundFractionLost = lostDelta + receivedDelta > 0 ? lostDelta / (lostDelta + receivedDelta) : 0;
+            state.packetsLost = lost;
+            state.packetsReceived = received;
+          }
+        });
+        // While ICE is still connecting, stats report a bandwidth
+        // limitation that says nothing about the real link; stepping
+        // down (or pausing) then would start every call muted. Only
+        // adapt once media is actually flowing.
+        const flowing = connection.iceConnectionState === "connected" || connection.iceConnectionState === "completed";
+        if (flowing) {
+          const decided = decideStep(state.step, state.goodStreak, { availableOutgoingBitrate, qualityLimitationReason, fractionLost, roundTripTime }, { capIndex: cap });
+          state.step = decided.step;
+          state.goodStreak = decided.goodStreak;
+        }
+        worstStep = Math.max(worstStep, state.step);
+        if (state.step < PAUSED_STEP) allPaused = false;
+        await applySenderParams(peerId);
+
+        // Receiver-side protection for this peer's incoming video.
+        const quality = receiverQuality({ fractionLost: inboundFractionLost, jitter, freezeDelta });
+        state.poorStreak = quality === "poor" ? state.poorStreak + 1 : 0;
+        setLinkQuality(current => (current[peerId] === quality ? current : { ...current, [peerId]: quality }));
+        const peer = peersRef.current.find(item => item.peerId === peerId);
+        const decision = receiverPauseDecision({
+          quality,
+          poorStreak: state.poorStreak,
+          isActiveSpeaker: activeSpeakerRef.current === peerId,
+          isSharing: Boolean(peer?.sharing),
+          dataSaver: dataSaverRef.current,
+        });
+        if (decision !== state.lastQualitySent) {
+          state.lastQualitySent = decision;
+          send({ type: "quality", to: peerId, level: decision });
+          setPeerPausedByReceiver(current => ({ ...current, [peerId]: decision === "pause" }));
+        }
+      } catch {
+        // Stats are best-effort.
+      }
+    }
+    setSelfVideoPausedWeak(allPaused);
+    setSelfLinkQuality(worstStep >= 3 ? "poor" : worstStep >= 1 ? "fair" : "good");
+  }, [applySenderParams, send]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => { void runAdaptiveTick(); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [runAdaptiveTick]);
+
+  // Pre-emptively cap quality on very slow links, and recover fast
+  // when the network comes back.
+  useEffect(() => {
+    const connection = (navigator as Navigator & { connection?: { effectiveType?: string; addEventListener?: (type: string, cb: () => void) => void; removeEventListener?: (type: string, cb: () => void) => void } }).connection;
+    function applyNetworkCap() {
+      const type = connection?.effectiveType;
+      slowNetworkCapRef.current = type === "2g" || type === "slow-2g" ? 2 : type === "3g" ? 1 : 0;
+    }
+    applyNetworkCap();
+    connection?.addEventListener?.("change", applyNetworkCap);
+    function onOnline() {
+      connectionsRef.current.forEach((pc, peerId) => {
+        if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected") {
+          try { pc.restartIce(); } catch { /* older browser */ }
+          void negotiate(peerId, pc);
+        }
+      });
+    }
+    window.addEventListener("online", onOnline);
+    return () => {
+      connection?.removeEventListener?.("change", applyNetworkCap);
+      window.removeEventListener("online", onOnline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const sendMediaState = useCallback(() => {
     send({
       type: "media-state",
@@ -208,6 +507,7 @@ export function useWebRtc(options: UseWebRtcOptions) {
 
   /** Drop the media connection but keep the peer in the participant list. */
   const closeConnection = useCallback((peerId: string) => {
+    void flushRelayUsage(peerId);
     connectionsRef.current.get(peerId)?.close();
     connectionsRef.current.delete(peerId);
     pendingIceRef.current.delete(peerId);
@@ -215,6 +515,20 @@ export function useWebRtc(options: UseWebRtcOptions) {
     negotiationNeededRef.current.delete(peerId);
     signalingChainsRef.current.delete(peerId);
     iceRestartsRef.current.delete(peerId);
+    adaptiveRef.current.delete(peerId);
+    receiverRequestsRef.current.delete(peerId);
+    setLinkQuality(current => {
+      if (!(peerId in current)) return current;
+      const next = { ...current };
+      delete next[peerId];
+      return next;
+    });
+    setPeerPausedByReceiver(current => {
+      if (!(peerId in current)) return current;
+      const next = { ...current };
+      delete next[peerId];
+      return next;
+    });
     setLinkStates(current => {
       if (!(peerId in current)) return current;
       const next = { ...current };
@@ -227,12 +541,17 @@ export function useWebRtc(options: UseWebRtcOptions) {
       delete next[peerId];
       return next;
     });
-  }, []);
+  }, [flushRelayUsage]);
 
   const closePeer = useCallback((peerId: string) => {
-    closeConnection(peerId);
-    groupsRef.current.delete(peerId);
-    setPeers((current) => current.filter((peer) => peer.peerId !== peerId));
+    // Keep the tile for a beat so it can fade out instead of vanishing
+    // and snapping the gallery layout, then drop the connection.
+    setPeers((current) => current.map((peer) => peer.peerId === peerId ? { ...peer, leaving: true } : peer));
+    window.setTimeout(() => {
+      closeConnection(peerId);
+      groupsRef.current.delete(peerId);
+      setPeers((current) => current.filter((peer) => peer.peerId !== peerId));
+    }, 320);
   }, [closeConnection]);
 
   /** Media flows only between peers in the same session or breakout room. */
@@ -265,6 +584,10 @@ export function useWebRtc(options: UseWebRtcOptions) {
   }, [updateVideoSender]);
 
   const negotiateRef = useRef<(peerId: string, connection: RTCPeerConnection) => Promise<void>>(async () => undefined);
+  const relayAvailableRef = useRef(false);
+  relayAvailableRef.current = relayAvailable;
+  const closeConnectionRef = useRef<(peerId: string) => void>(() => undefined);
+  const createConnectionRef = useRef<(peerId: string, relayOnly?: boolean) => RTCPeerConnection>(() => { throw new Error("not ready"); });
   const negotiate = useCallback(
     async (peerId: string, connection: RTCPeerConnection) => {
       // Only offer from a stable state; offering mid-negotiation is how
@@ -324,11 +647,16 @@ export function useWebRtc(options: UseWebRtcOptions) {
   }, []);
 
   const createConnection = useCallback(
-    (peerId: string): RTCPeerConnection => {
+    (peerId: string, relayOnly = false): RTCPeerConnection => {
       const existing = connectionsRef.current.get(peerId);
       if (existing) return existing;
 
-      const connection = new RTCPeerConnection({ iceServers });
+      const connection = new RTCPeerConnection({
+        iceServers,
+        // Last-resort retry: force media through the TURN relay when
+        // direct paths keep failing on a hostile network.
+        ...(relayOnly ? { iceTransportPolicy: "relay" as RTCIceTransportPolicy } : {}),
+      });
       connectionsRef.current.set(peerId, connection);
       setLinkStates(current => ({ ...current, [peerId]: "connecting" }));
 
@@ -346,9 +674,36 @@ export function useWebRtc(options: UseWebRtcOptions) {
             iceRestartsRef.current.set(peerId, restarts + 1);
             connection.restartIce();
             void negotiateRef.current(peerId, connection);
+          } else if (restarts === 2 && relayAvailableRef.current && (selfPeerIdRef.current ?? "") < peerId) {
+            // Direct paths keep failing: rebuild once, relay-only.
+            iceRestartsRef.current.set(peerId, restarts + 1);
+            closeConnectionRef.current(peerId);
+            const relayed = createConnectionRef.current(peerId, true);
+            void negotiateRef.current(peerId, relayed);
           } else if (restarts >= 2 || (selfPeerIdRef.current ?? "") > peerId) {
             setLinkStates(current => ({ ...current, [peerId]: "failed" }));
           }
+        }
+      };
+
+      // A "disconnected" ICE state often recovers on its own, but on
+      // weak networks waiting for the full failure timeout wastes
+      // half a minute: restart after 3 seconds instead.
+      let disconnectTimer: number | undefined;
+      connection.oniceconnectionstatechange = () => {
+        if (connectionsRef.current.get(peerId) !== connection) return;
+        if (connection.iceConnectionState === "disconnected") {
+          window.clearTimeout(disconnectTimer);
+          disconnectTimer = window.setTimeout(() => {
+            if (connectionsRef.current.get(peerId) !== connection) return;
+            if (connection.iceConnectionState !== "disconnected" && connection.iceConnectionState !== "failed") return;
+            if ((selfPeerIdRef.current ?? "") < peerId) {
+              try { connection.restartIce(); } catch { /* older browser */ }
+              void negotiateRef.current(peerId, connection);
+            }
+          }, 3000);
+        } else {
+          window.clearTimeout(disconnectTimer);
         }
       };
 
@@ -387,6 +742,9 @@ export function useWebRtc(options: UseWebRtcOptions) {
     },
     [addLocalTracks, send],
   );
+  createConnectionRef.current = createConnection;
+  closeConnectionRef.current = closeConnection;
+  peersRef.current = peers;
 
   const flushPendingIce = useCallback(async (peerId: string, connection: RTCPeerConnection) => {
     const queued = pendingIceRef.current.get(peerId) ?? [];
@@ -409,7 +767,25 @@ export function useWebRtc(options: UseWebRtcOptions) {
       if (message.permissions) {
         setPermissions({ ...DEFAULT_PERMISSIONS, ...(message.permissions as Partial<MeetingPermissions>) });
       }
+      setRoomPolicies({
+        chatWith: message.chat_with === "host_only" ? "host_only" : "everyone",
+        reactionsEnabled: message.reactions_enabled !== false,
+        reactionsAllowed: Array.isArray(message.reactions_allowed) ? (message.reactions_allowed as string[]) : [],
+        breakoutEnabled: message.breakout_enabled !== false,
+        aiQuestionsWho: message.ai_questions_who === "host_only" ? "host_only" : "everyone",
+        aiSummaryShare:
+          message.ai_summary_share === "host_only" || message.ai_summary_share === "hosts"
+            ? (message.ai_summary_share as "host_only" | "hosts")
+            : "everyone",
+        feedbackEnabled: message.feedback_enabled !== false,
+        aiParticipantsCanRequest: message.ai_participants_can_request !== false,
+      });
       setBreakoutRooms((message.breakouts as string[]) ?? []);
+      if (message.breakout_options) {
+        setBreakoutOptions(current => ({ ...current, ...(message.breakout_options as typeof current) }));
+      }
+      setSelfAssignedGroup((message.assigned_group as number | null) ?? null);
+      setBreakoutClosingEndsAt(message.breakout_closing_ends_at ? (message.breakout_closing_ends_at as number) * 1000 : null);
       callbacksRef.current.onWhiteboardReset?.((message.whiteboard as WhiteboardStroke[]) ?? []);
       const openBy = (message.whiteboard_open_by as string | null | undefined) ?? null;
       setWhiteboardOpenBy(openBy);
@@ -437,6 +813,9 @@ export function useWebRtc(options: UseWebRtcOptions) {
           setReconnectFailed(false);
           setConnected(true);
           setSelfPeerId(message.peer_id as string);
+          setSelfHandRaised(Boolean(message.hand_raised));
+          setSelfHandOrder((message.hand_order as number | null) ?? null);
+          setSelfFeedback((message.feedback as string | null) ?? null);
           setSelfRole(message.role as "host" | "participant");
           setSelfAdmission(message.admission as "admitted" | "waiting");
           setWaitingRoomState(Boolean(message.waiting_room));
@@ -489,6 +868,7 @@ export function useWebRtc(options: UseWebRtcOptions) {
         }
         case "admitted": {
           setSelfAdmission("admitted");
+          callbacks.onAdmitted?.();
           applyRoomState(message);
           const existing = ((message.participants as ServerPeer[]) ?? []).map(toRoomPeer);
           groupsRef.current = new Map(existing.map(peer => [peer.peerId, peer.group]));
@@ -505,10 +885,66 @@ export function useWebRtc(options: UseWebRtcOptions) {
         case "chat-enabled":
           setChatEnabledState(Boolean(message.enabled));
           break;
-        case "hand-raised":
-          setPeers(current => current.map(peer => peer.peerId === message.peer_id ? { ...peer, handRaised: Boolean(message.raised) } : peer));
+        case "hand-raised": {
+          const raised = Boolean(message.raised);
+          const order = (message.hand_order as number | null) ?? null;
+          if (message.peer_id === selfPeerIdRef.current) {
+            setSelfHandRaised(raised);
+            setSelfHandOrder(order);
+          } else {
+            setPeers(current => current.map(peer => peer.peerId === message.peer_id ? { ...peer, handRaised: raised, handOrder: order } : peer));
+          }
+          callbacks.onHandRaised?.(message.peer_id as string, raised, (message.display_name as string) ?? "");
+          break;
+        }
+        case "hand-lowered":
+          setSelfHandRaised(false);
+          setSelfHandOrder(null);
+          callbacks.onHandLowered?.(message.from_name as string);
+          break;
+        case "feedback": {
+          const feedback = (message.feedback as string | null) ?? null;
+          if (message.peer_id === selfPeerIdRef.current) setSelfFeedback(feedback);
+          else setPeers(current => current.map(peer => peer.peerId === message.peer_id ? { ...peer, feedback } : peer));
+          break;
+        }
+        case "feedback-cleared":
+          setSelfHandRaised(false);
+          setSelfHandOrder(null);
+          setSelfFeedback(null);
+          setPeers(current => current.map(peer => ({ ...peer, handRaised: false, handOrder: null, feedback: null, reaction: null })));
+          callbacks.onFeedbackCleared?.();
+          break;
+        case "ask-unmute":
+          callbacks.onAskUnmute?.(message.from_name as string);
+          break;
+        case "ping":
+          send({ type: "pong" });
+          break;
+        case "quality": {
+          // A receiver is struggling: honour their pause/low request
+          // on the sender feeding them.
+          receiverRequestsRef.current.set(message.from as string, message.level as "ok" | "low" | "pause");
+          void applySenderParams(message.from as string);
+          break;
+        }
+        case "idle-warning":
+          callbacks.onIdleWarning?.(message.seconds as number, (message.ends_at as number) * 1000);
+          break;
+        case "idle-cancelled":
+          callbacks.onIdleCancelled?.();
+          break;
+        case "single-warning":
+          callbacks.onSingleWarning?.((message.ends_at as number) * 1000);
+          break;
+        case "single-cancelled":
+          callbacks.onSingleCancelled?.();
+          break;
+        case "max-warning":
+          callbacks.onMaxWarning?.((message.ends_at as number) * 1000);
           break;
         case "reaction":
+          setPeers(current => current.map(peer => peer.peerId === message.peer_id ? { ...peer, reaction: message.emoji as string } : peer));
           callbacks.onReaction?.(message.display_name as string, message.emoji as string);
           callbacks.onReactionShown?.(message.peer_id as string, message.emoji as string);
           break;
@@ -591,7 +1027,14 @@ export function useWebRtc(options: UseWebRtcOptions) {
             sender: message.sender_name as string,
             text: message.text as string,
             sentAt: message.sent_at as string,
+            audience: message.audience === "host" ? "host" : undefined,
           });
+          break;
+        case "ai-requested":
+          callbacks.onAiRequested?.(message.display_name as string);
+          break;
+        case "ai-request-sent":
+          callbacks.onAiRequestSent?.();
           break;
         case "media-state":
           setPeers((current) =>
@@ -612,10 +1055,10 @@ export function useWebRtc(options: UseWebRtcOptions) {
           break;
         case "meeting-ended":
           intentionalCloseRef.current = true;
-          callbacks.onMeetingEnded();
+          callbacks.onMeetingEnded((message.reason as string) || "host-ended");
           break;
         case "error":
-          callbacks.onError(message.message as string);
+          callbacks.onError(message.message as string, message.code as string | undefined);
           break;
         case "caption":
           callbacks.onCaption?.(message.peer_id as string, message.display_name as string, message.text as string, Boolean(message.final));
@@ -668,16 +1111,25 @@ export function useWebRtc(options: UseWebRtcOptions) {
             message.invite_pwd as string,
           );
           break;
+        case "breakout-closing":
+          setBreakoutClosingEndsAt((message.ends_at as number) * 1000);
+          break;
         case "breakouts": {
           const rooms = (message.rooms as string[]) ?? [];
           const groups = (message.groups as Record<string, number>) ?? {};
+          const assigned = (message.assigned as Record<string, number | null>) ?? {};
           setBreakoutRooms(rooms);
+          if (message.options) {
+            setBreakoutOptions(current => ({ ...current, ...(message.options as typeof current) }));
+          }
+          setSelfAssignedGroup(assigned[selfPeerIdRef.current ?? ""] ?? null);
+          setBreakoutClosingEndsAt(message.closing_ends_at ? (message.closing_ends_at as number) * 1000 : null);
           const previousGroup = selfGroupRef.current;
           const nextGroup = groups[selfPeerIdRef.current ?? ""] ?? 0;
           selfGroupRef.current = nextGroup;
           setSelfGroup(nextGroup);
           Object.entries(groups).forEach(([peerId, group]) => groupsRef.current.set(peerId, group));
-          setPeers(current => current.map(peer => ({ ...peer, group: groups[peer.peerId] ?? 0 })));
+          setPeers(current => current.map(peer => ({ ...peer, group: groups[peer.peerId] ?? 0, assignedGroup: assigned[peer.peerId] ?? null })));
           // Rewire the mesh: drop media to peers now elsewhere, connect to
           // peers newly in our room. The lower peer id offers, so exactly
           // one side starts each new connection.
@@ -716,8 +1168,20 @@ export function useWebRtc(options: UseWebRtcOptions) {
       );
       socketRef.current = socket;
       socket.onmessage = handleMessage;
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         setConnected(false);
+        // Terminal close codes: reconnecting cannot succeed, and the
+        // page should say what happened instead of retrying silently.
+        if (event.code === 4409) {
+          intentionalCloseRef.current = true;
+          callbacksRef.current.onMeetingEnded("host-ended");
+        } else if (event.code === 4410) {
+          intentionalCloseRef.current = true;
+          callbacksRef.current.onRemoved("You were removed from the meeting by the host.");
+        } else if (event.code === 4412) {
+          intentionalCloseRef.current = true;
+          callbacksRef.current.onLocked?.();
+        }
         // Presence will be rebuilt from the welcome message on reconnect,
         // so stale peer connections must not survive a dropped socket.
         connectionsRef.current.forEach((connection) => connection.close());
@@ -810,7 +1274,18 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const setMeetingLocked = useCallback((enabled: boolean) => { setLocked(enabled); send({ type: "lock-meeting", enabled }); }, [send]);
   const setChatPermission = useCallback((enabled: boolean) => { setChatEnabledState(enabled); send({ type: "chat-permission", enabled }); }, [send]);
   const admitParticipant = useCallback((peerId: string) => send({ type: "admit-participant", peer_id: peerId }), [send]);
-  const raiseHand = useCallback((raised: boolean) => send({ type: "raise-hand", raised }), [send]);
+  const raiseHand = useCallback((raised: boolean) => {
+    setSelfHandRaised(raised);
+    if (!raised) setSelfHandOrder(null);
+    send({ type: "raise-hand", raised });
+  }, [send]);
+  const lowerHand = useCallback((peerId: string) => send({ type: "lower-hand", peer_id: peerId }), [send]);
+  const clearFeedback = useCallback(() => send({ type: "clear-feedback" }), [send]);
+  const sendFeedback = useCallback((feedback: string | null) => {
+    setSelfFeedback(feedback);
+    send({ type: "feedback", feedback });
+  }, [send]);
+  const askUnmute = useCallback((peerId: string) => send({ type: "ask-unmute", peer_id: peerId }), [send]);
   const sendReaction = useCallback((emoji: string) => send({ type: "reaction", emoji }), [send]);
   const removeWaitingPeer = useCallback((peerId: string) => setWaitingPeers(current => current.filter(peer => peer.peerId !== peerId)), []);
   const removeParticipant = useCallback(
@@ -822,7 +1297,10 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const sendStroke = useCallback((stroke: WhiteboardStroke) => send({ type: "whiteboard-stroke", stroke }), [send]);
   const clearWhiteboard = useCallback(() => send({ type: "whiteboard-clear" }), [send]);
   const rename = useCallback((name: string, peerId?: string) => send({ type: "rename", name, ...(peerId ? { peer_id: peerId } : {}) }), [send]);
-  const setShareState = useCallback((enabled: boolean) => send({ type: "share-state", enabled }), [send]);
+  const setShareState = useCallback((enabled: boolean) => {
+    selfSharingRef.current = enabled;
+    send({ type: "share-state", enabled });
+  }, [send]);
   const muteParticipant = useCallback((peerId: string) => {
     send({ type: "mute-participant", peer_id: peerId });
     setPeers(current => current.map(peer => peer.peerId === peerId ? { ...peer, muted: true } : peer));
@@ -841,7 +1319,8 @@ export function useWebRtc(options: UseWebRtcOptions) {
     setPermissions(current => ({ ...current, ...next }));
     send({ type: "permissions", permissions: next });
   }, [send]);
-  const openBreakouts = useCallback((rooms: string[], assignments: Record<string, number>) => send({ type: "breakout-open", rooms, assignments }), [send]);
+  const openBreakouts = useCallback((rooms: string[], assignments: Record<string, number>, options?: { auto_move: boolean; allow_return: boolean; allow_choose: boolean; auto_return: boolean }) => send({ type: "breakout-open", rooms, assignments, options }), [send]);
+  const assignBreakout = useCallback((peerId: string, group: number) => send({ type: "breakout-assign", peer_id: peerId, group }), [send]);
   const closeBreakouts = useCallback(() => send({ type: "breakout-close" }), [send]);
   const broadcastToBreakouts = useCallback((text: string) => send({ type: "breakout-broadcast", text }), [send]);
   const joinBreakout = useCallback((group: number) => send({ type: "breakout-join", group }), [send]);
@@ -880,6 +1359,24 @@ export function useWebRtc(options: UseWebRtcOptions) {
     setChatPermission,
     admitParticipant,
     raiseHand,
+    lowerHand,
+    clearFeedback,
+    sendFeedback,
+    askUnmute,
+    setSpeaking,
+    setActiveSpeaker,
+    extendIdle,
+    requestAi,
+    roomPolicies,
+    dataSaver,
+    setDataSaver,
+    linkQuality,
+    selfLinkQuality,
+    selfVideoPausedWeak,
+    peerPausedByReceiver,
+    selfHandRaised,
+    selfHandOrder,
+    selfFeedback,
     sendReaction,
     removeParticipant,
     setScreenTrack,
@@ -904,6 +1401,10 @@ export function useWebRtc(options: UseWebRtcOptions) {
     retryReconnect,
     updatePermissions,
     openBreakouts,
+    assignBreakout,
+    breakoutOptions,
+    selfAssignedGroup,
+    breakoutClosingEndsAt,
     closeBreakouts,
     broadcastToBreakouts,
     joinBreakout,
