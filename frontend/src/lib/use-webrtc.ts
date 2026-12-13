@@ -81,7 +81,7 @@ let iceServers: RTCIceServer[] = STATIC_ICE_SERVERS;
 
 export type PeerLinkState = "connecting" | "connected" | "failed";
 
-interface UseWebRtcOptions {
+export interface UseWebRtcOptions {
   code: string;
   displayName: string;
   /** Connect only once the REST join has succeeded. */
@@ -137,6 +137,8 @@ interface UseWebRtcOptions {
   onReactionShown?: (peerId: string, emoji: string) => void;
   /** Removal rotated the passcode; owner-only fresh invite secrets. */
   onPasscodeRotated?: (passcode: string, numericPasscode: string, invitePwd: string) => void;
+  /** SFU engine only: the media server is unusable; fall back to mesh. */
+  onSfuUnavailable?: () => void;
 }
 
 interface ServerPeer {

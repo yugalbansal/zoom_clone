@@ -17,7 +17,7 @@ import MeetingInfo from "@/components/meeting/MeetingInfo";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { normaliseCodeInput } from "@/lib/format";
-import { useWebRtc } from "@/lib/use-webrtc";
+import { useRoom } from "@/lib/use-room";
 import { useCaptions } from "@/lib/use-captions";
 import { useActiveSpeaker } from "@/lib/use-active-speaker";
 import { summarise } from "@/lib/summary";
@@ -269,7 +269,7 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   // Presence, chat, host actions and WebRTC signaling all ride this one
   // WebSocket. It connects after the REST join succeeds, so a bad meeting
   // code fails with the REST error message before any socket opens.
-  const room = useWebRtc({
+  const room = useRoom({
     code,
     displayName,
     enabled: meeting !== null && displayName !== "",
@@ -509,6 +509,14 @@ export default function MeetingRoomPage({ params }: { params: { code: string } }
   useEffect(() => {
     Object.values(room.remoteStreams).forEach(stream => stream.getVideoTracks().forEach(track => (track.enabled = !stopIncoming)));
   }, [room.remoteStreams, stopIncoming]);
+
+  // The SFU was unreachable and the session fell back to direct
+  // peer-to-peer media; say so once, plainly.
+  useEffect(() => {
+    if (room.directMode) {
+      setNotice("Connected via direct mode — the media server is unreachable, so this call runs peer-to-peer. It works best with a few participants.");
+    }
+  }, [room.directMode, setNotice]);
 
   useEffect(() => {
     Object.entries(room.linkStates).forEach(([peerId, state]) => {

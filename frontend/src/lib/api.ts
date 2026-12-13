@@ -195,6 +195,26 @@ export const api = {
   upcomingMeetings: () => request<Meeting[]>("/api/meetings/upcoming"),
   recentMeetings: () => request<Meeting[]>("/api/meetings/recent"),
   iceServers: () => request<{ ice_servers: RTCIceServer[]; relay: boolean }>("/api/rtc/ice-servers"),
+  // SFU (LiveKit) media plane: the backend mints a room token only
+  // for participants the WebSocket app plane has admitted, and host
+  // controls are enforced through the SFU's RoomService API.
+  sfuToken: (code: string, peerId?: string) =>
+    request<{ token: string; url: string; room: string; identity: string; peer_id: string }>("/api/rtc/token", {
+      method: "POST",
+      body: JSON.stringify({ code, peer_id: peerId ?? null }),
+    }),
+  sfuMute: (code: string, peerId: string, muted: boolean) =>
+    request<{ detail: string }>(`/api/meetings/${code}/sfu/mute`, {
+      method: "POST",
+      body: JSON.stringify({ peer_id: peerId, muted }),
+    }),
+  sfuMuteAll: (code: string) =>
+    request<{ detail: string }>(`/api/meetings/${code}/sfu/mute-all`, { method: "POST" }),
+  sfuRemove: (code: string, peerId: string) =>
+    request<{ detail: string }>(`/api/meetings/${code}/sfu/remove`, {
+      method: "POST",
+      body: JSON.stringify({ peer_id: peerId }),
+    }),
   getSettings: () => request<{ settings: import("./settings").UserSettings }>("/api/users/me/settings"),
   updateSettings: (settings: Partial<import("./settings").UserSettings>) =>
     request<{ settings: import("./settings").UserSettings }>("/api/users/me/settings", {
