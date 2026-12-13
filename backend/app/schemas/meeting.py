@@ -388,6 +388,17 @@ class MeetingNoteResponse(BaseModel):
     updated_at: datetime | None = None
 
 
+class SfuMuteRequest(BaseModel):
+    # Peers are addressed by their WebSocket peer id: account ids are
+    # never disclosed to other participants.
+    peer_id: str
+    muted: bool = True
+
+
+class SfuRemoveRequest(BaseModel):
+    peer_id: str
+
+
 class MeetingFeedbackRequest(BaseModel):
     rating: Literal["good", "bad"]
     comment: str = Field(default="", max_length=1000)

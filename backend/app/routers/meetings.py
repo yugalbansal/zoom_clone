@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -16,7 +17,9 @@ from app.core.security import (
 from app.db.database import get_db
 import json
 
+from app.core.config import get_settings
 from app.models.meeting import Meeting
+from app.models.participant import Participant
 from app.models.user import User
 from app.schemas.meeting import (
     InstantMeetingRequest,
@@ -28,11 +31,16 @@ from app.schemas.meeting import (
     MeetingResponse,
     ParticipantResponse,
     ScheduleMeetingRequest,
+    SfuMuteRequest,
+    SfuRemoveRequest,
     UpdateMeetingRequest,
     format_meeting_code,
+    invite_pwd,
     invite_to_response,
     meeting_to_response,
+    numeric_passcode,
 )
+from app.services import livekit as livekit_service
 from app.services import meetings as meeting_service
 from app.services import signaling
 from app.services.auth import is_demo_email
@@ -414,6 +422,237 @@ def chat_history(
             if row.audience != "host" or is_host or row.user_id == current_user.id
         ]
     }
+
+
+# ---- SFU host controls -------------------------------------------------
+# In SFU mode, muting and removal must bind at the media layer, not
+# just ask the target's client to cooperate. These endpoints apply
+# the same authorization as the WebSocket host actions (host or
+# co-host; nobody but the owner acts on the owner), enforce through
+# the LiveKit RoomService API, and then mirror the WebSocket state
+# changes so presence and tiles stay consistent.
+
+
+def _sfu_host_peer(meeting: Meeting, current_user: User) -> signaling.Peer:
+    settings = get_settings()
+    if not livekit_service.livekit_configured(settings):
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "SFU is not configured on this server",
+        )
+    caller = next(
+        (
+            peer
+            for peer in signaling.registry.peers(meeting.meeting_code)
+            if peer.user_id == current_user.id and peer.admission == "admitted"
+        ),
+        None,
+    )
+    if caller is None or caller.role != "host":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Only the host can do that"
+        )
+    return caller
+
+
+def _sfu_target_peer(meeting: Meeting, peer_id: str) -> signaling.Peer:
+    target = signaling.registry.get(meeting.meeting_code, peer_id)
+    if target is None or target.admission != "admitted":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Participant not found")
+    return target
+
+
+def _sfu_account_peers(meeting: Meeting, user_id: int) -> list[signaling.Peer]:
+    return [
+        peer
+        for peer in signaling.registry.peers(meeting.meeting_code)
+        if peer.user_id == user_id and peer.admission == "admitted"
+    ]
+
+
+def _guard_not_owner(caller: signaling.Peer, targets: list[signaling.Peer]) -> None:
+    if any(peer.owner for peer in targets) and not caller.owner:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Co-hosts cannot do that to the host"
+        )
+
+
+async def _sfu_mute_peer(
+    meeting: Meeting, caller: signaling.Peer, target: signaling.Peer, muted: bool
+) -> None:
+    settings = get_settings()
+    room = livekit_service.room_name(meeting.meeting_code, target.group)
+    identity = str(target.user_id)
+    participants = livekit_service.list_participants(settings, room)
+    participant = next(
+        (item for item in participants if item.get("identity") == identity), None
+    )
+    track_sid = livekit_service.find_mic_track_sid(participant) if participant else None
+    if track_sid:
+        livekit_service.mute_published_track(settings, room, identity, track_sid, muted)
+    target.muted = muted
+    if muted:
+        await signaling.send(
+            target, {"type": "force-mute", "message": f"{caller.display_name} muted you"}
+        )
+    await signaling.broadcast(
+        meeting.meeting_code,
+        {
+            "type": "media-state",
+            "peer_id": target.peer_id,
+            "muted": muted,
+            "video_off": target.video_off,
+        },
+        exclude_peer_id=target.peer_id,
+        group=target.group,
+        include_hosts=True,
+    )
+
+
+@router.post("/{code}/sfu/mute")
+async def sfu_mute(
+    code: str,
+    payload: SfuMuteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    meeting = meeting_service.get_meeting_by_code(db, code)
+    caller = _sfu_host_peer(meeting, current_user)
+    target = _sfu_target_peer(meeting, payload.peer_id)
+    targets = _sfu_account_peers(meeting, target.user_id)
+    _guard_not_owner(caller, targets)
+    try:
+        for account_peer in targets:
+            await _sfu_mute_peer(meeting, caller, account_peer, payload.muted)
+    except livekit_service.LiveKitError as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
+    return {"detail": "Participant muted" if payload.muted else "Participant unmuted"}
+
+
+@router.post("/{code}/sfu/mute-all")
+async def sfu_mute_all(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    meeting = meeting_service.get_meeting_by_code(db, code)
+    caller = _sfu_host_peer(meeting, current_user)
+    targets = [
+        peer
+        for peer in signaling.registry.peers(meeting.meeting_code)
+        if peer.peer_id != caller.peer_id and peer.admission == "admitted"
+    ]
+    if not caller.owner:
+        targets = [peer for peer in targets if not peer.owner]
+    muted = 0
+    errors: list[str] = []
+    for target in targets:
+        try:
+            await _sfu_mute_peer(meeting, caller, target, True)
+            muted += 1
+        except livekit_service.LiveKitError as error:
+            errors.append(str(error))
+    if errors and muted == 0:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, errors[0])
+    return {"detail": f"Muted {muted} participant(s)"}
+
+
+@router.post("/{code}/sfu/remove")
+async def sfu_remove(
+    code: str,
+    payload: SfuRemoveRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    meeting = meeting_service.get_meeting_by_code(db, code)
+    caller = _sfu_host_peer(meeting, current_user)
+    target = _sfu_target_peer(meeting, payload.peer_id)
+    if target.user_id == current_user.id:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "You cannot remove yourself"
+        )
+    targets = _sfu_account_peers(meeting, target.user_id)
+    _guard_not_owner(caller, targets)
+
+    # Same removal contract as the WebSocket action: every connection
+    # of the account leaves, the removal persists, and the passcode
+    # rotates so credentials learned inside stop working.
+    room = signaling.registry.room(meeting.meeting_code)
+    if room is not None:
+        room.cohosts.discard(target.user_id)
+        room.user_feedback_state.pop(target.user_id, None)
+    signaling.registry.mark_removed(meeting.meeting_code, target.user_id)
+    new_passcode = meeting_service.record_removal(db, meeting, target.user_id)
+    rotated = {
+        "passcode": new_passcode,
+        "numeric_passcode": numeric_passcode(meeting),
+        "invite_pwd": invite_pwd(meeting),
+    }
+
+    settings = get_settings()
+    identity = str(target.user_id)
+    sfu_rooms = {livekit_service.room_name(meeting.meeting_code, 0)}
+    sfu_rooms.update(
+        livekit_service.room_name(meeting.meeting_code, target.group)
+        for target in targets
+    )
+    for sfu_room in sfu_rooms:
+        try:
+            livekit_service.remove_participant(settings, sfu_room, identity)
+        except livekit_service.LiveKitError:
+            # Not present in that SFU room (or SFU briefly down): the
+            # WebSocket removal below still disconnects them, and the
+            # token endpoint refuses rejoin.
+            pass
+
+    for victim in targets:
+        await signaling.send(
+            victim,
+            {
+                "type": "removed",
+                "message": f"You were removed from the meeting by {caller.display_name}.",
+            },
+        )
+        signaling.registry.leave(meeting.meeting_code, victim.peer_id)
+        await signaling.broadcast(
+            meeting.meeting_code,
+            {
+                "type": "participant-removed",
+                "peer_id": victim.peer_id,
+                "display_name": victim.display_name,
+            },
+            group=victim.group,
+            include_hosts=True,
+        )
+        await signaling.broadcast(
+            meeting.meeting_code,
+            {"type": "peer-left", "peer_id": victim.peer_id},
+            group=victim.group,
+            include_hosts=True,
+        )
+        try:
+            await victim.websocket.close(code=4410)  # CLOSE_REMOVED
+        except Exception:
+            pass
+    still_present = any(
+        peer.user_id == target.user_id
+        for peer in signaling.registry.peers(meeting.meeting_code)
+    )
+    if not still_present:
+        participant = db.scalar(
+            select(Participant).where(
+                Participant.meeting_id == meeting.id,
+                Participant.user_id == target.user_id,
+                Participant.left_at.is_(None),
+            )
+        )
+        if participant is not None:
+            participant.left_at = datetime.now(timezone.utc)
+            db.commit()
+    for host_peer in signaling.registry.peers(meeting.meeting_code):
+        if host_peer.owner:
+            await signaling.send(host_peer, {"type": "passcode-rotated", **rotated})
+    return {"detail": "Participant removed"}
 
 
 @router.post("/{code}/feedback", status_code=status.HTTP_201_CREATED)

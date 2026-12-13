@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 import urllib.request
 
@@ -25,6 +26,11 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.ratelimit import check_rate_limit
 from app.core.security import get_account_user, get_current_user, is_guest_user
+from pydantic import BaseModel
+
+from app.services import livekit as livekit_service
+from app.services import meetings as meeting_service
+from app.services import signaling
 from app.services.turn_usage import usage_summary
 from app.db.database import get_db
 from app.models import User
@@ -87,32 +93,72 @@ def _coturn_rest(urls: list[str], secret: str, user_id: int) -> list[dict]:
     return [{"urls": urls, "username": username, "credential": base64.b64encode(digest).decode()}]
 
 
+def _drop_port_53(servers: list[dict]) -> list[dict]:
+    """Remove TURN URLs on port 53: browsers refuse to use them, and a
+    dead candidate only slows ICE down. Other URLs pass through."""
+    cleaned: list[dict] = []
+    for server in servers:
+        if not isinstance(server, dict):
+            continue
+        urls = server.get("urls")
+        if isinstance(urls, str):
+            urls = [urls]
+        if not isinstance(urls, list):
+            continue
+        kept = [
+            url
+            for url in urls
+            if isinstance(url, str) and not re.search(r":53(?:\?|$)", url)
+        ]
+        if kept:
+            cleaned.append({**server, "urls": kept})
+    return cleaned
+
+
+def _cached_provider(name: str, ttl_seconds: float, fetch) -> list[dict]:
+    cached = _cache.get(name)
+    if cached and cached[0] > time.time():
+        return cached[1]
+    servers = fetch()
+    _cache[name] = (time.time() + ttl_seconds, servers)
+    return servers
+
+
 def turn_servers(user_id: int) -> list[dict]:
+    """Relay servers from every configured provider, combined.
+
+    Providers are unioned rather than first-match: a restrictive
+    network may block one provider's ports and pass another's (for
+    example TURN over TLS on 443 from Metered next to plain 3478 from
+    a static server), and ICE picks whichever path works. A provider
+    that errors is skipped; the rest still serve the call.
+    """
     settings = get_settings()
-    try:
-        if settings.cloudflare_turn_key_id and settings.cloudflare_turn_api_token:
-            cached = _cache.get("cloudflare")
-            if cached and cached[0] > time.time():
-                return cached[1]
-            servers = _cloudflare(settings.cloudflare_turn_key_id, settings.cloudflare_turn_api_token)
-            _cache["cloudflare"] = (time.time() + CREDENTIAL_TTL_SECONDS / 2, servers)
-            return servers
-        if settings.metered_turn_domain and settings.metered_turn_api_key:
-            cached = _cache.get("metered")
-            if cached and cached[0] > time.time():
-                return cached[1]
-            servers = _metered(settings.metered_turn_domain, settings.metered_turn_api_key)
-            _cache["metered"] = (time.time() + 60 * 60, servers)
-            return servers
-    except Exception:  # provider down: fall back to STUN rather than fail the call
-        logger.exception("Could not fetch TURN credentials")
-        return []
+    servers: list[dict] = []
+    if settings.cloudflare_turn_key_id and settings.cloudflare_turn_api_token:
+        try:
+            servers += _cached_provider(
+                "cloudflare",
+                CREDENTIAL_TTL_SECONDS / 2,
+                lambda: _cloudflare(settings.cloudflare_turn_key_id, settings.cloudflare_turn_api_token),
+            )
+        except Exception:
+            logger.exception("Could not fetch Cloudflare TURN credentials")
+    if settings.metered_turn_domain and settings.metered_turn_api_key:
+        try:
+            servers += _cached_provider(
+                "metered",
+                60 * 60,
+                lambda: _metered(settings.metered_turn_domain, settings.metered_turn_api_key),
+            )
+        except Exception:
+            logger.exception("Could not fetch Metered TURN credentials")
     urls = _split(settings.turn_urls)
     if urls and settings.turn_secret:
-        return _coturn_rest(urls, settings.turn_secret, user_id)
-    if urls and settings.turn_username and settings.turn_credential:
-        return [{"urls": urls, "username": settings.turn_username, "credential": settings.turn_credential}]
-    return []
+        servers += _coturn_rest(urls, settings.turn_secret, user_id)
+    elif urls and settings.turn_username and settings.turn_credential:
+        servers += [{"urls": urls, "username": settings.turn_username, "credential": settings.turn_credential}]
+    return _drop_port_53(servers)
 
 
 @router.get("/ice-servers")
@@ -142,6 +188,80 @@ def ice_servers(
             )
     relays = turn_servers(user.id)
     return {"ice_servers": STUN_SERVERS + relays, "relay": bool(relays)}
+
+
+class TokenRequest(BaseModel):
+    code: str
+    # The caller's WebSocket peer id, so the SFU identity can be
+    # mapped to the tile other clients render. Optional: the server
+    # falls back to any admitted connection of this account.
+    peer_id: str | None = None
+
+
+@router.post("/token")
+def sfu_token(
+    payload: TokenRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Mint a LiveKit room token for an admitted participant.
+
+    The WebSocket app plane decides admission (waiting room, locks,
+    removals); this endpoint only translates that decision into SFU
+    grants. A participant still in the waiting room gets no token
+    and therefore no media, and a removed participant's token
+    requests stay refused even if they kept an old one.
+    """
+    check_rate_limit(request, "rtc_token", user.email)
+    settings = get_settings()
+    if not livekit_service.livekit_configured(settings):
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "SFU is not configured on this server",
+        )
+    meeting = meeting_service.get_meeting_by_code(db, payload.code)
+    if meeting.deleted_at is not None or meeting.status == "ended":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This meeting has ended")
+    if signaling.registry.is_removed(meeting.meeting_code, user.id):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "You were removed from this meeting"
+        )
+    peers = [
+        peer
+        for peer in signaling.registry.peers(meeting.meeting_code)
+        if peer.user_id == user.id
+    ]
+    peer = None
+    if payload.peer_id:
+        peer = next((p for p in peers if p.peer_id == payload.peer_id), None)
+    if peer is None:
+        peer = next((p for p in peers if p.admission == "admitted"), None)
+    if peer is None or peer.admission != "admitted":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Waiting for the host to admit you",
+        )
+    room = signaling.registry.room(meeting.meeting_code)
+    permissions = room.permissions if room is not None else {}
+    sfu_room = livekit_service.room_name(meeting.meeting_code, peer.group)
+    token = livekit_service.mint_access_token(
+        settings,
+        room=sfu_room,
+        identity=str(user.id),
+        name=peer.display_name,
+        role=peer.role,
+        owner=peer.owner,
+        peer_id=peer.peer_id,
+        permissions=permissions,
+    )
+    return {
+        "token": token,
+        "url": settings.livekit_url,
+        "room": sfu_room,
+        "identity": str(user.id),
+        "peer_id": peer.peer_id,
+    }
 
 
 @router.get("/usage")

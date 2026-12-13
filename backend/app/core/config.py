@@ -26,7 +26,9 @@ class Settings(BaseSettings):
     trusted_proxy_count: int = 0
     # TURN relay for WebRTC. Without one, video and audio only connect when
     # both browsers can reach each other directly; phones on mobile data and
-    # many campus or office networks cannot. Configure ONE provider:
+    # many campus or office networks cannot. Providers combine: every
+    # configured provider's servers are offered to browsers, so a network
+    # that blocks one provider's ports can still use another's:
     #   Cloudflare Realtime TURN: CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN
     #   Metered.ca:               METERED_TURN_DOMAIN + METERED_TURN_API_KEY
     #   Own coturn (REST auth):   TURN_URLS + TURN_SECRET
@@ -65,6 +67,17 @@ class Settings(BaseSettings):
     # Monthly TURN relay allowance shown next to the usage estimate
     # (ExpressTURN's free plan is 1,000 GB/month).
     turn_allowance_gb: float = 1000.0
+    # LiveKit SFU (media plane). When all three are set, the backend
+    # mints room tokens and enforces host controls through the
+    # LiveKit RoomService API, and the frontend (built with
+    # NEXT_PUBLIC_LIVEKIT_URL set to the same URL) routes media
+    # through the SFU instead of the peer-to-peer mesh. Unset keeps
+    # the mesh engine, which suits small meetings.
+    #   LiveKit Cloud: wss://<project>.livekit.cloud + project keys
+    #   Self-hosted:   ws(s)://<host>:7880 + keys from livekit.yaml
+    livekit_url: str = ""
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
 
     @property
     def cors_origins(self) -> list[str]:
