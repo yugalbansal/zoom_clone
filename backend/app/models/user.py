@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Index, Integer, String, text
+from sqlalchemy import DateTime, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -41,6 +41,8 @@ class User(Base):
     personal_meeting_code: Mapped[str] = mapped_column(
         String(11), default="", nullable=False, server_default=""
     )
+    # Per-user settings as JSON (allowlist in app.services.settings).
+    settings_json: Mapped[str] = mapped_column(Text, default="", nullable=False, server_default="")
 
     meetings = relationship("Meeting", back_populates="host")
     participations = relationship("Participant", back_populates="user")

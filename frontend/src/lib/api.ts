@@ -195,6 +195,22 @@ export const api = {
   upcomingMeetings: () => request<Meeting[]>("/api/meetings/upcoming"),
   recentMeetings: () => request<Meeting[]>("/api/meetings/recent"),
   iceServers: () => request<{ ice_servers: RTCIceServer[]; relay: boolean }>("/api/rtc/ice-servers"),
+  getSettings: () => request<{ settings: import("./settings").UserSettings }>("/api/users/me/settings"),
+  updateSettings: (settings: Partial<import("./settings").UserSettings>) =>
+    request<{ settings: import("./settings").UserSettings }>("/api/users/me/settings", {
+      method: "PUT",
+      body: JSON.stringify({ settings }),
+    }),
+  dataSummary: () =>
+    request<{ notes: number; feedback: number; meetings_hosted: number }>("/api/users/me/data-summary"),
+  exportData: () => request<Record<string, unknown>>("/api/users/me/export"),
+  deleteMyNotes: () => request<{ deleted: number }>("/api/users/me/notes", { method: "DELETE" }),
+  listWhiteboards: () =>
+    request<{ whiteboards: { meeting_code: string; formatted_code: string; title: string; status: string; start_time: string; stroke_count: number; updated_at: string }[] }>("/api/meetings/whiteboards"),
+  getWhiteboard: (code: string) =>
+    request<{ meeting_code: string; title: string; boards: { group: number; strokes: { color: string; width: number; points: number[][]; erase?: boolean }[] }[] }>(`/api/meetings/${code}/whiteboard`),
+  chatHistory: (code: string) =>
+    request<{ messages: { id: number; display_name: string; text: string; audience: string; sent_at: string }[] }>(`/api/meetings/${code}/chat-history`),
   getMeeting: (code: string) => request<Meeting>(`/api/meetings/${encodeURIComponent(code)}`),
   getInviteMeeting: (code: string) => request<InviteMeeting>(`/api/meetings/${encodeURIComponent(code)}/invite`),
   joinMeeting: (code: string, displayName: string, secret: JoinSecret = {}) =>

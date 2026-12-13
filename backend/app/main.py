@@ -10,7 +10,7 @@ from app.core.config import Settings, get_settings
 from app.db.database import Base, SessionLocal, engine
 from app.db.migrations import backfill_personal_codes, run_migrations
 from app.db.seed import seed_if_empty
-from app.routers import auth, meetings, rtc, scheduler, signaling, workspace
+from app.routers import auth, meetings, rtc, scheduler, signaling, users, workspace
 
 # Importing models registers every table on Base.metadata before create_all.
 from app import models  # noqa: F401
@@ -128,6 +128,7 @@ async def guard_requests(request: Request, call_next) -> Response:
 
 
 app.include_router(auth.router)
+app.include_router(users.router)
 app.include_router(meetings.router)
 app.include_router(signaling.router)
 app.include_router(workspace.router)

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, CalendarDays, CheckCircle2, ChevronLeft, ExternalLink, Info } from "lucide-react";
 import Link from "@/components/LocalLink";
@@ -93,6 +93,29 @@ export default function ScheduleMeetingPage() {
   const [created, setCreated] = useState<Meeting | null>(null);
   const [showPromotion, setShowPromotion] = useState(true);
   const duration = durationHours * 60 + durationMinutes;
+
+  // Prefill the form from the host's Settings defaults.
+  useEffect(() => {
+    let cancelled = false;
+    api.getSettings().then(result => {
+      if (cancelled) return;
+      const settings = result.settings;
+      setDurationHours(Math.floor(settings.scheduler_default_duration / 60));
+      setDurationMinutes(settings.scheduler_default_duration % 60);
+      setPasscodeEnabled(settings.passcode_default);
+      setWaitingRoom(settings.waiting_room_default);
+      setUsePersonalCode(settings.use_pmi_schedule);
+      setAllowChat(settings.chat_default);
+      setHostVideo(settings.host_video_default ? "on" : "off");
+      setParticipantVideo(settings.participant_video_default ? "on" : "off");
+      setJoinAnytime(settings.join_before_host_default);
+      setMuteOnEntry(settings.mute_on_entry_default);
+      setAllowNotes(settings.notes_transcribe);
+      setAutoSummary(settings.ai_summary_default);
+      setAutoQuestions(settings.ai_questions_default);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
