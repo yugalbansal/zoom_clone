@@ -312,6 +312,12 @@ def update_meeting(db: Session, user: User, raw_code: str, payload: UpdateMeetin
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
     if meeting.status == "ended":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has ended")
+    if meeting.status == "live" and (
+        payload.start_time is not None or payload.duration_minutes is not None
+    ):
+        # A meeting in progress has no schedule left to move; its other
+        # settings (passcode, waiting room, ...) stay editable.
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This meeting has already started")
     data = payload.model_dump(exclude_unset=True)
     if "title" in data and data["title"] is not None:
         meeting.title = data["title"].strip()

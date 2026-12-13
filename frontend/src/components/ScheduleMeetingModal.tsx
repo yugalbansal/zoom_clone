@@ -121,18 +121,24 @@ export default function ScheduleMeetingModal({ onClose, onScheduled, initialStar
             />
           </label>
           <label className="flex flex-col gap-1.5 text-sm font-medium">
-            Duration
-            <select
+            Duration (minutes)
+            <input
+              type="number"
+              min={5}
+              max={1440}
+              step={1}
+              inputMode="numeric"
+              list="duration-presets"
               value={duration}
-              onChange={(event) => setDuration(Number(event.target.value))}
+              onChange={(event) => setDuration(Math.min(1440, Math.max(0, Number(event.target.value) || 0)))}
+              onBlur={() => setDuration((value) => Math.min(1440, Math.max(5, value || 30)))}
               className={inputClass}
-            >
+            />
+            <datalist id="duration-presets">
               {[15, 30, 45, 60, 90, 120].map((minutes) => (
-                <option key={minutes} value={minutes}>
-                  {minutes} minutes
-                </option>
+                <option key={minutes} value={minutes} label={`${minutes} minutes`} />
               ))}
-            </select>
+            </datalist>
           </label>
         </div>
         <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">

@@ -103,7 +103,7 @@ export default function MeetingCard({ meeting, compact = false, onDeleted }: Mee
         ))}
       {canEdit && (
         <Link
-          href={`/meetings/${meeting.meeting_code}`}
+          href={`/meeting/schedule?edit=${meeting.meeting_code}`}
           className="rounded-full border border-zoom-border px-4 py-1.5 text-sm font-medium hover:bg-zoom-light"
         >
           Edit
