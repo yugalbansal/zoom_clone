@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "@/components/LocalLink";
 import { useRouter } from "next/navigation";
-import { CalendarCheck, CalendarDays, CalendarPlus, CirclePlus, History, Video } from "lucide-react";
+import { CalendarCheck, CalendarDays, CalendarPlus, CirclePlus, Copy, History, Video } from "lucide-react";
 import Navbar, { type HostMode } from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import MeetingCard from "@/components/MeetingCard";
@@ -24,6 +24,7 @@ export default function DashboardPage() {
 {}
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [pmiCopied, setPmiCopied] = useState(false);
   const [loadingMeetings, setLoadingMeetings] = useState(true);
 
   const loadMeetings = useCallback(async () => {
@@ -126,7 +127,7 @@ export default function DashboardPage() {
                     <span className={`grid size-[50px] place-items-center rounded-[14px] text-white group-hover:brightness-95 ${index === 0 ? "zoom-portal-host" : "zoom-portal-blue"}`}><Icon size={23} aria-hidden /></span>{label}
                   </button>)}
                 </div>
-                <div className="border-b border-zoom-border py-4 text-center text-sm"><h2 className="font-semibold">Personal Meeting ID</h2><p className="mt-0.5 text-zoom-grey">Not assigned</p></div>
+                <div className="border-b border-zoom-border py-4 text-center text-sm"><h2 className="font-semibold">Personal Meeting ID</h2>{user?.personal_meeting_formatted ? <p className="mt-0.5 flex items-center justify-center gap-2 text-zoom-grey"><span>{user.personal_meeting_formatted}</span><button type="button" aria-label="Copy Personal Meeting ID" className="text-zoom-blue hover:underline" onClick={async () => { try { await navigator.clipboard.writeText(user.personal_meeting_code); setPmiCopied(true); window.setTimeout(() => setPmiCopied(false), 2000); } catch { setPmiCopied(false); } }}>{pmiCopied ? "Copied" : <Copy size={14} aria-hidden />}</button></p> : <p className="mt-0.5 text-zoom-grey">Not assigned</p>}</div>
                 <h2 className="my-4 text-sm font-semibold">Booking links</h2>
                 <div className="grid grid-cols-3 gap-2">
                   {[{ icon: CalendarCheck, label: "View links", href: "/scheduler" }, { icon: CalendarPlus, label: "Create page", href: "/scheduler?create=1" }, { icon: CalendarDays, label: "Meeting poll", href: "/scheduler/poll" }].map(({ icon: BookingIcon, label, href }) => (
