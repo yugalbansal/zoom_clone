@@ -1,0 +1,16 @@
+# Self-hosted LiveKit SFU for local development or a small deployment.
+# Replace the example key/secret in livekit.yaml with your own pair
+# (generate one with: docker run --rm livekit/livekit-server generate-keys)
+# and set LIVEKIT_API_KEY / LIVEKIT_API_SECRET to match.
+services:
+  livekit:
+    image: livekit/livekit-server:v1.9.4
+    command: --config /etc/livekit.yaml
+    restart: unless-stopped
+    ports:
+      - "7880:7880"          # signaling (WebSocket)
+      - "7881:7881"          # ICE over TCP (fallback when UDP is blocked)
+      - "50000-50100:50000-50100/udp"  # ICE media
+      - "3478:3478/udp"      # embedded TURN
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro

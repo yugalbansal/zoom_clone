@@ -1,0 +1,21 @@
+# Example LiveKit configuration for the self-hosted SFU.
+# Replace the key/secret pair below with your own before deploying,
+# and set the same values in the backend's LIVEKIT_API_KEY /
+# LIVEKIT_API_SECRET environment variables.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  # Set to true when the server sits behind NAT so clients receive
+  # the public IP in ICE candidates.
+  use_external_ip: false
+keys:
+  devkey: devsecret-change-me-0123456789abcdef
+turn:
+  enabled: true
+  udp_port: 3478
+  relay_range_start: 50200
+  relay_range_end: 50300
+logging:
+  level: info

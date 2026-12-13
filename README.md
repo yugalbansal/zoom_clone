@@ -178,11 +178,13 @@ frontend/
                       /notes, /scheduler, /profile, /test, /support
   src/components/     Navbar, sidebar, modals, meeting cards,
                       meeting-room and landing-page pieces
-  src/lib/            api.ts (all network calls), use-webrtc.ts
-                      (mesh + signaling hook), adaptive.ts (pure
-                      weak-network decisions), settings.ts,
-                      meeting-status.ts, auth-context.tsx,
-                      types.ts, format.ts
+  src/lib/            api.ts (all network calls), use-room.ts
+                      (engine selection), use-livekit.ts (SFU media
+                      engine), use-webrtc.ts (mesh fallback engine),
+                      livekit-mapping.ts (pure SFU helpers),
+                      adaptive.ts (pure weak-network decisions),
+                      settings.ts, meeting-status.ts,
+                      auth-context.tsx, types.ts, format.ts
   e2e/                Playwright specs: smoke, room flows, link
                       audit, responsive overflow audit
 backend/
@@ -213,13 +215,39 @@ Key choices:
   env-driven `SameSite`/`Secure` flags and explicit CORS origins.
 - **No global state library.** The only global client state is the current
   user (React context); meeting lists are server state fetched per page.
-- **Signaling is a relay, media is peer-to-peer.** Browsers connect in a
-  mesh: one `RTCPeerConnection` per pair of participants. The backend
-  WebSocket (`/api/ws/meetings/{code}`) only relays offer/answer/ICE
-  messages to the addressed peer and broadcasts presence, chat and host
-  actions. Peers already in the room offer to newcomers, which avoids
-  offer glare. Rooms live in backend memory, so run a single backend
+- **Media goes through an SFU; signaling and app state stay on the
+  backend.** Each browser publishes its microphone, camera and screen
+  share once to a LiveKit SFU (Selective Forwarding Unit), and
+  subscribes to everyone else's tracks from there. Simulcast,
+  adaptive stream and dynacast are on, so each viewer receives a
+  quality layer that matches their bandwidth and tile size. The
+  backend WebSocket (`/api/ws/meetings/{code}`) remains the app plane:
+  presence, chat, hand queue, reactions, whiteboard, permissions,
+  waiting room and breakout state. Breakout rooms are separate SFU
+  rooms (`<code>-b<group>`); moving rooms means a fresh token and a
+  reconnect. Rooms live in backend memory, so run a single backend
   instance; scaling out would need a shared pub/sub such as Redis.
+- **The backend is the token and control authority for the SFU.**
+  `POST /api/rtc/token` mints a short-lived LiveKit access token only
+  for participants the WebSocket plane has admitted, with publish
+  sources derived from the meeting's permission model (screen share
+  only for the host or when the host allows it). Host mute, mute-all
+  and remove go through `POST /api/meetings/{code}/sfu/...`, which
+  re-check host/co-host rights on the server and then call LiveKit's
+  RoomService API; removal also writes the database removal record and
+  rotates the passcode, exactly as in mesh mode.
+- **Layered fallback.** If the SFU is not configured, or a token
+  request or SFU connection fails after retries, the room falls back
+  to the peer-to-peer mesh engine (`use-webrtc.ts`) for that session
+  and shows a "Connected via direct mode" notice. ICE servers combine
+  every configured TURN provider (see below), so restrictive networks
+  get several relay paths, including TURN over TLS on port 443.
+- **Scaling, honestly.** The SFU path costs each participant one
+  uplink copy of their media, so meetings scale to dozens of
+  participants; the practical limit is the SFU plan or server size.
+  The mesh fallback costs one uplink copy per other participant and
+  is comfortable up to about 4–5 participants; it exists so the app
+  keeps working without SFU infrastructure, not as the primary path.
 - **Seed-if-empty on startup.** Hosted SQLite may be wiped on redeploy, so
   the backend creates tables and seeds sample data whenever it starts
   against an empty database.
@@ -563,8 +591,10 @@ Backend (`backend/.env`):
 | `FRONTEND_ORIGINS` | `http://localhost:3000` | Comma-separated CORS origins allowed to send cookies |
 | `COOKIE_SAMESITE` | `lax` | `lax` locally, `none` for cross-site production |
 | `COOKIE_SECURE` | `false` | `true` in production (HTTPS only cookie) |
-| `CLOUDFLARE_TURN_KEY_ID` / `CLOUDFLARE_TURN_API_TOKEN` | unset | TURN relay via Cloudflare Realtime (recommended, free tier) |
-| `METERED_TURN_DOMAIN` / `METERED_TURN_API_KEY` | unset | TURN relay via Metered.ca instead (e.g. `yourapp.metered.live`) |
+| `LIVEKIT_URL` | unset | SFU WebSocket URL, e.g. `wss://your-project.livekit.cloud` (LiveKit Cloud) or `ws://localhost:7880` (self-hosted). Unset = mesh fallback |
+| `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | unset | SFU API credentials used to mint participant tokens and call RoomService |
+| `CLOUDFLARE_TURN_KEY_ID` / `CLOUDFLARE_TURN_API_TOKEN` | unset | TURN relay via Cloudflare Realtime (free tier) |
+| `METERED_TURN_DOMAIN` / `METERED_TURN_API_KEY` | unset | TURN relay via Metered.ca (e.g. `yourapp.metered.live`); includes TURN over TLS on port 443 for restrictive networks |
 | `TURN_URLS` + `TURN_SECRET` | unset | Your own coturn with `use-auth-secret` (time-limited REST credentials) |
 | `TURN_URLS` + `TURN_USERNAME` + `TURN_CREDENTIAL` | unset | Any TURN server with fixed credentials |
 | `TURN_ALLOWANCE_GB` | `1000` | Monthly relay allowance the usage estimate is compared against |
@@ -580,6 +610,7 @@ Frontend (`frontend/.env.local`):
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Backend base URL, no trailing slash |
+| `NEXT_PUBLIC_LIVEKIT_URL` | unset | Same SFU URL as the backend's `LIVEKIT_URL`; setting it switches the meeting room to the SFU engine (with mesh fallback if the SFU is unreachable) |
 | `NEXT_PUBLIC_TURN_SERVERS` | unset | Optional extra `RTCIceServer` JSON array; prefer the backend TURN variables, which mint short-lived credentials |
 
 ## Demo login and seed data
@@ -623,25 +654,56 @@ have its URL for the frontend config.
    `https://your-backend.up.railway.app`. Check
    `https://your-backend.up.railway.app/api/health` returns `{"status":"ok"}`.
 
+#### Media server (SFU): LiveKit Cloud or self-hosted
+
+Meetings run on a LiveKit SFU when it is configured. Two supported
+ways to run one:
+
+- **LiveKit Cloud (managed, free Build plan available):** create a
+  project at livekit.io, then set on Railway `LIVEKIT_URL` to the
+  project's `wss://<project>.livekit.cloud` URL plus `LIVEKIT_API_KEY`
+  and `LIVEKIT_API_SECRET` from the project settings, and on Vercel
+  `NEXT_PUBLIC_LIVEKIT_URL` to the same URL. LiveKit Cloud includes
+  its own TURN service for restrictive networks.
+- **Self-hosted:** run `docker compose up -d` in the repository root
+  (see `docker-compose.yml` and `livekit.yaml`). Replace the example
+  API key/secret in `livekit.yaml` with your own pair, expose ports
+  7880 (signaling), 7881 (ICE/TCP), 50000–50100/udp (ICE) and
+  3478/udp (embedded TURN), then set the same four environment
+  variables with your server's URL.
+
+With no SFU configured, meetings use the peer-to-peer mesh fallback
+and show a "Connected via direct mode" notice; small meetings keep
+working, but larger ones and restrictive networks need the SFU.
+
 #### TURN relay (needed for calls across different networks)
 
 Chat and presence travel over the WebSocket, but audio, video and screen
-share go browser to browser. Two laptops on home Wi-Fi usually connect
+share need a media path. Two laptops on home Wi-Fi usually connect
 directly; a phone on mobile data, a college or office network, or two
 people behind strict NAT do not, and without a relay they join the
 meeting, see each other in Participants, and get no audio or video. The
 backend hands each browser short-lived TURN credentials from
-`GET /api/rtc/ice-servers`. Set one provider on Railway:
+`GET /api/rtc/ice-servers`, combining **every** configured provider
+into one list (a provider outage falls through to the rest; URLs on
+port 53 are dropped because browsers refuse them). Set any of these
+on Railway:
 
-- **Cloudflare Realtime (free tier):** Cloudflare dashboard > Realtime >
+- **Metered.ca:** create a TURN app, then set `METERED_TURN_DOMAIN`
+  (e.g. `yourapp.metered.live`) and `METERED_TURN_API_KEY`. Metered
+  offers TURN over TLS on port 443, which passes networks that block
+  UDP and non-standard ports.
+- **Cloudflare Realtime:** Cloudflare dashboard > Realtime >
   TURN Server > Create. Set `CLOUDFLARE_TURN_KEY_ID` (the Turn Token ID)
   and `CLOUDFLARE_TURN_API_TOKEN` (the API token).
-- **Metered.ca (free tier):** create a TURN app, then set
-  `METERED_TURN_DOMAIN` (e.g. `yourapp.metered.live`) and
-  `METERED_TURN_API_KEY`.
+- **Your own coturn:** set `TURN_URLS` with `TURN_SECRET`
+  (time-limited REST credentials) or fixed `TURN_USERNAME` /
+  `TURN_CREDENTIAL`.
 
 With no provider set, calls fall back to STUN only, and a tile shows
 "Can't connect audio and video" when the networks need a relay.
+Networks that intercept TLS or block WebRTC entirely can still
+prevent media; no relay configuration can fix those.
 
 `backend/railway.json` sets the start command, the `/api/health`
 health check and the restart policy, so Railway needs no extra build
