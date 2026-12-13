@@ -189,10 +189,6 @@ export const TABS: TabDef[] = [
         id: "advanced",
         title: "In Meeting (Advanced)",
         settings: [
-          { key: "breakout_enabled", title: "Breakout Room", description: "Allow the host to split the meeting into breakout rooms.", control: toggle },
-          { key: "breakout_auto_move_default", title: "Automatically move participants to breakout rooms", description: "Default for new breakout sessions: assigned participants move immediately instead of receiving an invitation.", control: toggle },
-          { key: "breakout_allow_return_default", title: "Allow participants to return to the main session", description: "Default for new breakout sessions.", control: toggle },
-          { key: "breakout_allow_choose_default", title: "Allow participants to choose room", description: "Default for new breakout sessions: participants may join any open room.", control: toggle },
           { key: "notes_transcription_allowed", title: "Allow participants to keep a transcript in My Notes", description: "Participants' notes keep the captions transcript. When off, their notes save without a transcript.", control: toggle },
         ],
       },

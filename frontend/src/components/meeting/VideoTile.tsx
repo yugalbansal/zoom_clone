@@ -34,12 +34,23 @@ interface VideoTileProps {
   leaving?: boolean;
   /** Connection quality for this tile's media link. */
   quality?: "good" | "fair" | "poor";
+  /**
+   * SFU mode: attach the peer's LiveKit tracks to this element
+   * (registers it with adaptiveStream so the SFU actually sends
+   * video). Returns a detach function. Mesh mode leaves this unset
+   * and the tile renders from `stream` directly.
+   */
+  attachVideo?: (element: HTMLVideoElement) => (() => void) | undefined;
+  /** Changes when the underlying tracks change, re-running attach. */
+  attachKey?: string;
 }
 
-export default function VideoTile({ stream, name, muted, videoOff, isLocal, mirrored = true, fill, contain, speaking, handRaised, feedback, reaction, status, leaving, quality }: VideoTileProps) {
+export default function VideoTile({ stream, name, muted, videoOff, isLocal, mirrored = true, fill, contain, speaking, handRaised, feedback, reaction, status, leaving, quality, attachVideo, attachKey }: VideoTileProps) {
   const QualityIcon = quality === "poor" ? SignalLow : quality === "fair" ? SignalMedium : SignalHigh;
   const feedbackInfo = feedback ? FEEDBACK_ICONS[feedback] : undefined;
   const videoRef = useRef<HTMLVideoElement>(null);
+  const attachRef = useRef(attachVideo);
+  attachRef.current = attachVideo;
 
   // The <video> element stays mounted even when the camera is off: it is
   // also what plays the remote participant's audio. Unmounting it with the
@@ -47,9 +58,30 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal, mirr
   useEffect(() => {
     const element = videoRef.current;
     if (!element) return;
-    if (element.srcObject !== stream) element.srcObject = stream;
-    if (stream) void element.play().catch(() => undefined);
-  }, [stream]);
+    if (attachRef.current) {
+      const detach = attachRef.current(element);
+      void element.play().catch(() => undefined);
+      return () => { if (typeof detach === "function") detach(); };
+    }
+    if (!stream) {
+      element.srcObject = null;
+      return;
+    }
+    // Rebuild the srcObject whenever tracks come and go: assigning a
+    // fresh MediaStream makes the element re-pick its video track
+    // (a camera→screen swap otherwise leaves a black frame).
+    const apply = () => {
+      element.srcObject = new MediaStream(stream.getTracks());
+      void element.play().catch(() => undefined);
+    };
+    apply();
+    stream.addEventListener("addtrack", apply);
+    stream.addEventListener("removetrack", apply);
+    return () => {
+      stream.removeEventListener("addtrack", apply);
+      stream.removeEventListener("removetrack", apply);
+    };
+  }, [stream, attachKey]);
 
   const initials = name.replace(/ is sharing$/i, "")
     .split(" ")
@@ -75,7 +107,7 @@ export default function VideoTile({ stream, name, muted, videoOff, isLocal, mirr
           {initials || "?"}
         </span>
       )}
-      {reaction && <span key={reaction + name} className="absolute left-2 top-2 z-10 animate-[reaction-pop_0.35s_ease-out] text-[clamp(28px,5vw,48px)] leading-none drop-shadow-lg" role="img" aria-label={`${name} reacted ${reaction}`}>{reaction}</span>}
+      {reaction && <span key={reaction + name} className="absolute left-2 top-2 z-10 flex animate-[reaction-pop_0.35s_ease-out] flex-col items-start gap-0.5" role="img" aria-label={`${name} reacted ${reaction}`}><span className="text-[clamp(32px,5vw,52px)] leading-none drop-shadow-lg">{reaction}</span><span className="max-w-[140px] truncate rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">{name.replace(/ is sharing$/i, "")}</span></span>}
       {status && <span className="absolute inset-x-0 top-2 mx-auto w-fit max-w-[90%] rounded bg-black/70 px-2 py-1 text-center text-xs text-white/85">{status}</span>}
       {handRaised && <span className="absolute right-2 top-2 grid size-8 place-items-center rounded-full bg-amber-400 text-black" aria-label="Hand raised"><Hand size={16} /></span>}
       {feedbackInfo && <span className="absolute bottom-1.5 right-1.5 flex items-center gap-1 rounded bg-black/70 px-2 py-1 text-[12px] text-white"><feedbackInfo.Icon size={13} aria-hidden />{feedbackInfo.label}</span>}

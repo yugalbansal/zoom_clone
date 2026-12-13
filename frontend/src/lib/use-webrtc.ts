@@ -107,6 +107,10 @@ export interface UseWebRtcOptions {
   onError: (message: string, code?: string) => void;
   onWaiting?: () => void;
   onAdmitted?: () => void;
+  /** A participant joined the meeting (for the on-screen toast). */
+  onPeerJoined?: (name: string) => void;
+  /** A participant left (removed=true when the host removed them). */
+  onPeerLeft?: (name: string, removed: boolean) => void;
   onHandRaised?: (peerId: string, raised: boolean, displayName: string) => void;
   /** The host lowered this participant's hand. */
   onHandLowered?: (fromName: string) => void;
@@ -224,6 +228,9 @@ export function useWebRtc(options: UseWebRtcOptions) {
   const [reconnectFailed, setReconnectFailed] = useState(false);
   const connectRef = useRef<(() => void) | null>(null);
   const selfPeerIdRef = useRef<string | null>(null);
+  // Peer ids already announced, so join toasts fire once per arrival
+  // (breakout moves re-send peer-joined for known peers).
+  const knownPeersRef = useRef<Set<string>>(new Set());
   const selfGroupRef = useRef(0);
   const groupsRef = useRef<Map<string, number>>(new Map());
   const makingOfferRef = useRef<Set<string>>(new Set());
@@ -829,6 +836,7 @@ export function useWebRtc(options: UseWebRtcOptions) {
           setSelfGroup(0);
           applyRoomState(message);
           const existing = (message.participants as ServerPeer[]).map(toRoomPeer);
+          knownPeersRef.current = new Set(existing.map(peer => peer.peerId));
           groupsRef.current = new Map(existing.map(peer => [peer.peerId, peer.group]));
           setPeers(existing);
           setWaitingPeers(((message.waiting as ServerPeer[]) ?? []).map(toRoomPeer));
@@ -840,6 +848,10 @@ export function useWebRtc(options: UseWebRtcOptions) {
         }
         case "peer-joined": {
           const peer = toRoomPeer(message.peer as ServerPeer);
+          if (!knownPeersRef.current.has(peer.peerId) && peer.peerId !== selfPeerIdRef.current) {
+            callbacksRef.current.onPeerJoined?.(peer.displayName);
+          }
+          knownPeersRef.current.add(peer.peerId);
           setWaitingPeers(current => current.filter(item => item.peerId !== peer.peerId));
           setPeers((current) =>
             current.some((p) => p.peerId === peer.peerId) ? current : [...current, peer],
@@ -873,6 +885,7 @@ export function useWebRtc(options: UseWebRtcOptions) {
           callbacks.onAdmitted?.();
           applyRoomState(message);
           const existing = ((message.participants as ServerPeer[]) ?? []).map(toRoomPeer);
+          knownPeersRef.current = new Set(existing.map(peer => peer.peerId));
           groupsRef.current = new Map(existing.map(peer => [peer.peerId, peer.group]));
           setPeers(existing);
           existing.filter(peer => sameGroup(peer.peerId)).forEach(peer => createConnection(peer.peerId));
@@ -951,10 +964,17 @@ export function useWebRtc(options: UseWebRtcOptions) {
           callbacks.onReactionShown?.(message.peer_id as string, message.emoji as string);
           break;
         case "peer-left":
-        case "participant-removed":
-          closePeer(message.peer_id as string);
-          setWaitingPeers(current => current.filter(peer => peer.peerId !== message.peer_id));
+        case "participant-removed": {
+          const leftId = message.peer_id as string;
+          const leftPeer = peersRef.current.find(peer => peer.peerId === leftId);
+          if (leftPeer && knownPeersRef.current.has(leftId)) {
+            callbacksRef.current.onPeerLeft?.(leftPeer.displayName, message.type === "participant-removed");
+          }
+          knownPeersRef.current.delete(leftId);
+          closePeer(leftId);
+          setWaitingPeers(current => current.filter(peer => peer.peerId !== leftId));
           break;
+        }
         case "offer": {
           const from = message.from as string;
           if (!sameGroup(from)) break;
@@ -1410,5 +1430,12 @@ export function useWebRtc(options: UseWebRtcOptions) {
     closeBreakouts,
     broadcastToBreakouts,
     joinBreakout,
+    // Mesh renders straight from remoteStreams (one video track per
+    // peer); the SFU engine overrides these with attach-based video.
+    remoteShareStreams: {} as Record<string, MediaStream>,
+    trackVersion: {} as Record<string, number>,
+    attachVideo: null as
+      | ((peerId: string, kind: "camera" | "screen", element: HTMLVideoElement) => (() => void) | undefined)
+      | null,
   };
 }

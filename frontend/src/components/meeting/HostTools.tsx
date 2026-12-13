@@ -105,7 +105,7 @@ export default function HostTools({ open, onClose, onMuteAll, waitingRoom, locke
     {page === "Zoom AI" && <>{permission("Meeting questions", "ai_questions")}{permission("Meeting summary", "ai_summary")}</>}
     {page === "Advanced" && <div className="space-y-1">
       <button type="button" className="block w-full py-3 text-left" onClick={onMuteAll}>Mute all participants</button>
-      <button type="button" className="flex w-full items-center gap-2 py-3 text-left" onClick={() => { setPage("Host tools"); onBreakoutRooms(); }}><Grid2X2 size={14}/>Breakout rooms</button>
+      <span aria-disabled="true" title="Not included in this assessment clone" className="flex w-full cursor-not-allowed items-center gap-2 py-3 text-left opacity-50"><Grid2X2 size={14}/>Breakout rooms</span>
     </div>}
   </aside>;
 }

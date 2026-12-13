@@ -208,6 +208,25 @@ test("screen share is received by other participants", async ({ browser }) => {
   await host.waitForTimeout(5_000);
   const after = await directionBytes(participants);
   expect(after["A->B"].video - before["A->B"].video).toBeGreaterThan(VIDEO_MIN);
+  // Bytes alone do not prove the share renders: the black-screen bug
+  // had the tile bound to the camera track / an adaptiveStream-paused
+  // track. The sharing tile's <video> must hold real frames and its
+  // clock must advance.
+  const shareFrames = async () => b.guest.evaluate(() => {
+    const videos = Array.from(document.querySelectorAll("video"));
+    const sharing = videos.find(video => video.videoWidth > 0 && video.readyState >= 2);
+    return sharing ? { width: sharing.videoWidth, time: sharing.currentTime } : null;
+  });
+  await expect.poll(async () => (await shareFrames())?.width ?? 0, { timeout: 30_000 }).toBeGreaterThan(0);
+  const firstFrame = await shareFrames();
+  await b.guest.waitForTimeout(2_000);
+  const laterFrame = await shareFrames();
+  expect(laterFrame?.time ?? 0).toBeGreaterThan(firstFrame?.time ?? 0);
+  // Stop and re-share: the republished track must render again.
+  await host.getByRole("button", { name: /stop sharing/i }).first().click();
+  await host.waitForTimeout(2_000);
+  await host.getByRole("button", { name: /share/i }).first().click();
+  await expect.poll(async () => (await shareFrames())?.width ?? 0, { timeout: 30_000 }).toBeGreaterThan(0);
   await b.context.close();
   await hostContext.close();
 });

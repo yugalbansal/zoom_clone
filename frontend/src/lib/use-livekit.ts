@@ -33,6 +33,7 @@ import {
   VideoPresets,
   VideoQuality,
   type RemoteParticipant,
+  type RemoteTrack,
   type RemoteTrackPublication,
 } from "livekit-client";
 import type { LinkQuality } from "./adaptive";
@@ -173,6 +174,8 @@ export function useLivekit(options: UseWebRtcOptions) {
   const [reconnectFailed, setReconnectFailed] = useState(false);
   const connectRef = useRef<(() => void) | null>(null);
   const selfPeerIdRef = useRef<string | null>(null);
+  // Peer ids already announced, so join toasts fire once per arrival.
+  const knownPeersRef = useRef<Set<string>>(new Set());
   const selfGroupRef = useRef(0);
   const groupsRef = useRef<Map<string, number>>(new Map());
   const socketRef = useRef<WebSocket | null>(null);
@@ -242,6 +245,14 @@ export function useLivekit(options: UseWebRtcOptions) {
   const sfuReconnectAttemptsRef = useRef(0);
   const sfuReconnectTimerRef = useRef<number | null>(null);
   const streamsRef = useRef<Map<string, MediaStream>>(new Map());
+  // Screen share gets its OWN stream per peer: a <video> element with
+  // two video tracks renders the first one, so mixing camera + screen
+  // in one stream showed the (often black) camera track on the share
+  // tile. Tiles attach the right track explicitly via attachVideo.
+  const shareStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const [remoteShareStreams, setRemoteShareStreams] = useState<Record<string, MediaStream>>({});
+  const [trackVersion, setTrackVersion] = useState<Record<string, number>>({});
+  const remoteTracksRef = useRef<Map<string, { camera?: RemoteTrack; screen?: RemoteTrack; mic?: RemoteTrack; screenAudio?: RemoteTrack }>>(new Map());
   const peerByIdentityRef = useRef<Map<string, string>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>(STATIC_ICE_SERVERS);
   const codeRef = useRef(options.code);
@@ -268,9 +279,60 @@ export function useLivekit(options: UseWebRtcOptions) {
     return stream;
   }, []);
 
+  const shareStreamFor = useCallback((peerId: string): MediaStream => {
+    let stream = shareStreamsRef.current.get(peerId);
+    if (!stream) {
+      stream = new MediaStream();
+      shareStreamsRef.current.set(peerId, stream);
+    }
+    return stream;
+  }, []);
+
+  const bumpTrackVersion = useCallback((peerId: string) => {
+    setTrackVersion(current => ({ ...current, [peerId]: (current[peerId] ?? 0) + 1 }));
+  }, []);
+
+  /**
+   * Attach a peer's SFU tracks to a tile's <video> element.
+   * LiveKit's adaptiveStream only sends video for tracks attached to
+   * a visible element (track.attach registers the element); rendering
+   * the raw MediaStreamTrack instead leaves the track "not visible"
+   * and the SFU pauses it — the black-screen share bug. Returns a
+   * detach function for effect cleanup.
+   */
+  const attachVideo = useCallback((peerId: string, kind: "camera" | "screen", element: HTMLVideoElement) => {
+    const tracks = remoteTracksRef.current.get(peerId);
+    if (!tracks) return undefined;
+    const detachers: Array<() => void> = [];
+    const video = kind === "screen" ? tracks.screen : tracks.camera;
+    if (video) {
+      video.attach(element);
+      detachers.push(() => video.detach(element));
+    }
+    if (tracks.mic) {
+      tracks.mic.attach(element);
+      detachers.push(() => tracks.mic?.detach(element));
+    }
+    if (kind === "screen" && tracks.screenAudio) {
+      tracks.screenAudio.attach(element);
+      detachers.push(() => tracks.screenAudio?.detach(element));
+    }
+    if (detachers.length === 0) return undefined;
+    void element.play().catch(() => undefined);
+    return () => detachers.forEach(detach => detach());
+  }, []);
+
   const clearPeerMedia = useCallback((peerId: string) => {
     streamsRef.current.delete(peerId);
+    shareStreamsRef.current.delete(peerId);
+    remoteTracksRef.current.delete(peerId);
     setRemoteStreams(current => {
+      if (!(peerId in current)) return current;
+      const next = { ...current };
+      delete next[peerId];
+      return next;
+    });
+    setRemoteShareStreams(current => {
       if (!(peerId in current)) return current;
       const next = { ...current };
       delete next[peerId];
@@ -343,23 +405,51 @@ export function useLivekit(options: UseWebRtcOptions) {
   }, []);
 
   const attachRoomEvents = useCallback((room: Room) => {
-    room.on(RoomEvent.TrackSubscribed, (track, _publication, participant) => {
+    room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
       const peerId = peerIdForParticipant(participant);
       if (!peerId) return;
-      const stream = streamFor(peerId);
+      const tracks = remoteTracksRef.current.get(peerId) ?? {};
+      const isShare = publication.source === Track.Source.ScreenShare || publication.source === Track.Source.ScreenShareAudio;
+      if (publication.source === Track.Source.ScreenShare) tracks.screen = track;
+      else if (publication.source === Track.Source.ScreenShareAudio) tracks.screenAudio = track;
+      else if (publication.source === Track.Source.Camera) tracks.camera = track;
+      else if (publication.source === Track.Source.Microphone) tracks.mic = track;
+      remoteTracksRef.current.set(peerId, tracks);
+      const stream = isShare ? shareStreamFor(peerId) : streamFor(peerId);
       if (!stream.getTracks().some(item => item.id === track.mediaStreamTrack.id)) {
         stream.addTrack(track.mediaStreamTrack);
       }
-      applyDataSaverToTrack(_publication);
+      if (isShare) {
+        // Shared content is the focus: always request the top layer,
+        // even in Data Saver mode, so text stays readable.
+        if (publication.kind === Track.Kind.Video) publication.setVideoQuality(VideoQuality.HIGH);
+        setRemoteShareStreams(current => ({ ...current, [peerId]: stream }));
+      } else {
+        applyDataSaverToTrack(publication);
+      }
       bumpStream(peerId);
+      bumpTrackVersion(peerId);
       setLinkStates(current => ({ ...current, [peerId]: "connected" }));
     });
-    room.on(RoomEvent.TrackUnsubscribed, (track, _publication, participant) => {
+    room.on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
       const peerId = peerIdForParticipant(participant);
       if (!peerId) return;
-      const stream = streamsRef.current.get(peerId);
-      stream?.removeTrack(track.mediaStreamTrack);
+      const tracks = remoteTracksRef.current.get(peerId);
+      if (tracks) {
+        if (tracks.screen === track) delete tracks.screen;
+        if (tracks.screenAudio === track) delete tracks.screenAudio;
+        if (tracks.camera === track) delete tracks.camera;
+        if (tracks.mic === track) delete tracks.mic;
+      }
+      const isShare = publication.source === Track.Source.ScreenShare || publication.source === Track.Source.ScreenShareAudio;
+      if (isShare) {
+        shareStreamsRef.current.get(peerId)?.removeTrack(track.mediaStreamTrack);
+        setRemoteShareStreams(current => ({ ...current }));
+      } else {
+        streamsRef.current.get(peerId)?.removeTrack(track.mediaStreamTrack);
+      }
       bumpStream(peerId);
+      bumpTrackVersion(peerId);
     });
     room.on(RoomEvent.ParticipantConnected, (participant) => {
       const peerId = peerIdForParticipant(participant);
@@ -401,7 +491,10 @@ export function useLivekit(options: UseWebRtcOptions) {
       if (roomRef.current !== room) return;
       roomRef.current = null;
       streamsRef.current.clear();
+      shareStreamsRef.current.clear();
+      remoteTracksRef.current.clear();
       setRemoteStreams({});
+      setRemoteShareStreams({});
       if (intentionalCloseRef.current || reason === DisconnectReason.CLIENT_INITIATED) return;
       // Unexpected drop (SFU restart, network loss): rebuild with a
       // fresh token a few times, then hand the session to the mesh
@@ -419,7 +512,7 @@ export function useLivekit(options: UseWebRtcOptions) {
         1000 * sfuReconnectAttemptsRef.current,
       );
     });
-  }, [applyDataSaverToTrack, bumpStream, clearPeerMedia, peerIdForParticipant, streamFor, syncLocalTracks]);
+  }, [applyDataSaverToTrack, bumpStream, bumpTrackVersion, clearPeerMedia, peerIdForParticipant, shareStreamFor, streamFor, syncLocalTracks]);
 
   const disconnectSfu = useCallback(() => {
     if (sfuReconnectTimerRef.current) {
@@ -430,8 +523,11 @@ export function useLivekit(options: UseWebRtcOptions) {
     roomRef.current = null;
     if (room) void room.disconnect();
     streamsRef.current.clear();
+    shareStreamsRef.current.clear();
+    remoteTracksRef.current.clear();
     peerByIdentityRef.current.clear();
     setRemoteStreams({});
+    setRemoteShareStreams({});
   }, []);
 
   const connectSfuRef = useRef<() => Promise<void>>(async () => undefined);
@@ -663,6 +759,7 @@ export function useLivekit(options: UseWebRtcOptions) {
           setSelfGroup(0);
           applyRoomState(message);
           const existing = (message.participants as ServerPeer[]).map(toRoomPeer);
+          knownPeersRef.current = new Set(existing.map(peer => peer.peerId));
           groupsRef.current = new Map(existing.map(peer => [peer.peerId, peer.group]));
           setPeers(existing);
           setWaitingPeers(((message.waiting as ServerPeer[]) ?? []).map(toRoomPeer));
@@ -674,6 +771,10 @@ export function useLivekit(options: UseWebRtcOptions) {
         }
         case "peer-joined": {
           const peer = toRoomPeer(message.peer as ServerPeer);
+          if (!knownPeersRef.current.has(peer.peerId) && peer.peerId !== selfPeerIdRef.current) {
+            callbacks.onPeerJoined?.(peer.displayName);
+          }
+          knownPeersRef.current.add(peer.peerId);
           setWaitingPeers(current => current.filter(item => item.peerId !== peer.peerId));
           setPeers((current) =>
             current.some((p) => p.peerId === peer.peerId) ? current : [...current, peer],
@@ -702,6 +803,7 @@ export function useLivekit(options: UseWebRtcOptions) {
           callbacks.onAdmitted?.();
           applyRoomState(message);
           const existing = ((message.participants as ServerPeer[]) ?? []).map(toRoomPeer);
+          knownPeersRef.current = new Set(existing.map(peer => peer.peerId));
           groupsRef.current = new Map(existing.map(peer => [peer.peerId, peer.group]));
           setPeers(existing);
           void connectSfuRef.current();
@@ -777,10 +879,17 @@ export function useLivekit(options: UseWebRtcOptions) {
           callbacks.onReactionShown?.(message.peer_id as string, message.emoji as string);
           break;
         case "peer-left":
-        case "participant-removed":
-          closePeer(message.peer_id as string);
-          setWaitingPeers(current => current.filter(peer => peer.peerId !== message.peer_id));
+        case "participant-removed": {
+          const leftId = message.peer_id as string;
+          const leftPeer = peersRef.current.find(peer => peer.peerId === leftId);
+          if (leftPeer && knownPeersRef.current.has(leftId)) {
+            callbacks.onPeerLeft?.(leftPeer.displayName, message.type === "participant-removed");
+          }
+          knownPeersRef.current.delete(leftId);
+          closePeer(leftId);
+          setWaitingPeers(current => current.filter(peer => peer.peerId !== leftId));
           break;
+        }
         case "chat":
           callbacks.onChat({
             id: message.id as string,
@@ -1164,5 +1273,8 @@ export function useLivekit(options: UseWebRtcOptions) {
     closeBreakouts,
     broadcastToBreakouts,
     joinBreakout,
+    remoteShareStreams,
+    trackVersion,
+    attachVideo,
   };
 }
