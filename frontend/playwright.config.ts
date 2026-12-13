@@ -8,7 +8,9 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
-  retries: 0,
+  // One retry: demo sign-in is rate-limited per IP, so a full-suite
+  // run can briefly starve a fresh browser context of its session.
+  retries: 1,
   use: {
     baseURL: process.env.E2E_BASE_URL ?? "http://localhost:3000",
     launchOptions: {
