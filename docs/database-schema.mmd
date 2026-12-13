@@ -1,0 +1,166 @@
+erDiagram
+    users ||--o{ meetings : hosts
+    users ||--o{ participants : joins_as
+    meetings ||--o{ participants : has
+    meetings ||--o{ meeting_removals : has
+    users ||--o{ meeting_removals : removed_from
+    meetings ||--o{ meeting_notes : has
+    users ||--o{ meeting_notes : writes
+    meetings ||--o{ meeting_feedback : has
+    users ||--o{ meeting_feedback : gives
+    meetings ||--o{ meeting_chat_messages : has
+    users ||--o{ meeting_chat_messages : sends
+    meetings ||--o{ meeting_whiteboards : has
+    users ||--o{ contacts : owns
+    users ||--o{ chat_conversations : owns
+    chat_conversations ||--o{ chat_messages : has
+    users ||--o{ booking_pages : owns
+    users ||--o{ availability_polls : owns
+    availability_polls ||--o{ poll_responses : has
+
+    users {
+        int id PK
+        string name
+        string email
+        string password_hash
+        datetime created_at
+        string phone
+        string timezone
+        string language
+        int token_version
+        string personal_meeting_code
+        text settings_json
+    }
+    meetings {
+        int id PK
+        string meeting_code
+        int host_id FK
+        string type
+        string title
+        text description
+        datetime start_time
+        int duration_minutes
+        string status
+        datetime created_at
+        datetime last_started_at
+        datetime deleted_at
+        string passcode
+        int waiting_room_enabled
+        int host_video_on
+        int participant_video_on
+        int chat_enabled
+        int join_anytime
+        int mute_on_entry
+        int auto_record
+        int notes_enabled
+        int ai_summary_enabled
+        int ai_questions_enabled
+        int locked
+        int recurrence_parent_id
+        string recurrence_rule
+        text invitees
+    }
+    participants {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        string display_name
+        string role
+        datetime joined_at
+        datetime left_at
+        string admission
+        string passcode_hash
+    }
+    meeting_removals {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        datetime removed_at
+    }
+    meeting_notes {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        text content
+        text transcript
+        datetime updated_at
+    }
+    meeting_feedback {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        string rating
+        text comment
+        datetime created_at
+    }
+    meeting_chat_messages {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        string display_name
+        text text
+        string audience
+        datetime sent_at
+    }
+    meeting_whiteboards {
+        int id PK
+        int meeting_id FK
+        int group_no
+        text strokes_json
+        datetime updated_at
+    }
+    contacts {
+        int id PK
+        int user_id FK
+        string name
+        string email
+        int starred
+        datetime created_at
+    }
+    chat_conversations {
+        int id PK
+        int user_id FK
+        string peer_name
+        string peer_email
+        datetime created_at
+    }
+    chat_messages {
+        int id PK
+        int conversation_id FK
+        string sender
+        text text
+        datetime created_at
+    }
+    booking_pages {
+        int id PK
+        int user_id FK
+        string name
+        string slug
+        int duration_minutes
+        string kind
+        int active
+        datetime created_at
+    }
+    availability_polls {
+        int id PK
+        int user_id FK
+        string name
+        string slug
+        int duration_minutes
+        string timezone
+        text slots_json
+        datetime created_at
+    }
+    poll_responses {
+        int id PK
+        int poll_id FK
+        string responder_name
+        string chosen_slot
+        datetime created_at
+    }
+    turn_usage_monthly {
+        int id PK
+        string month
+        bigint relay_bytes
+        datetime updated_at
+    }

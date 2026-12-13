@@ -4,6 +4,19 @@ A Zoom interface reproduction built as a full-stack assessment:
 dashboard, instant meetings, join by meeting ID or invite link, scheduled
 meetings, and an in-meeting room with real multi-user WebRTC video.
 
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Landing page](docs/screenshots/landing.png) | ![Dashboard](docs/screenshots/dashboard.png) |
+| Landing page | Dashboard with Upcoming and Previous meetings |
+| ![Meeting room](docs/screenshots/meeting-room.png) | ![Settings](docs/screenshots/settings.png) |
+| Meeting room: raised-hand alert, chat, host controls | Settings (Meeting tab) |
+| ![Meetings list](docs/screenshots/meetings.png) | ![Join page](docs/screenshots/join.png) |
+| Meetings list with status chips | Join by meeting ID |
+| ![Meeting room on mobile](docs/screenshots/meeting-room-mobile.png) | |
+| Meeting room on a phone-sized viewport | |
+
 ## Features
 
 - **Landing page** (`/`) — the entry point for the workspace, guest join,
@@ -29,34 +42,64 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   straight in; joining by meeting ID shows an "Enter meeting passcode" step
   (the six-digit numeric passcode also works).
 - **Meeting information and Invite** — the "i" next to the meeting title
-  shows the invite link (copy button), meeting ID, host, passcode, numeric
-  passcode and participant ID. Participants > Invite (or More > Invite)
-  opens a dialog with Copy Invite Link and Copy Invitation.
+  shows the invite link (copy button), meeting ID, host and participant ID;
+  the passcode and numeric passcode are shown to the host only.
+  Participants > Invite (or More > Invite) opens a dialog with Copy Invite
+  Link and Copy Invitation.
 - **Joining screen** — "Joining Meeting…" is shown until the meeting socket
   is connected, then the room opens with the top bar and toolbar docked
   around the video stage.
-- **Schedule meeting** — title, description, date/time picker and duration;
-  saved to the database and shown under Upcoming with a copyable invite link.
+- **Schedule meeting** — title, description, date/time picker and duration,
+  prefilled from the host's Settings defaults; saved to the database and
+  shown under Upcoming with a copyable invite link.
+- **Meeting lifecycle** — every meeting card carries a status chip (Live
+  now, Scheduled, Not started, Ended, Expired) and its type (Instant or
+  Scheduled). Copy invite appears only while the link can still work.
+  Scheduled meetings can be restarted after they end, for 30 days from
+  their scheduled time or last start (restarting extends the window);
+  after that they expire. The dashboard and Meetings page split Upcoming
+  from Previous, and hosts can delete meetings (participants keep their
+  history row, without invite actions).
 - **Meeting room** — participant grid with real peer-to-peer WebRTC video
   (mesh topology, public STUN), bottom toolbar (mute, video, participants,
   chat, share screen, leave), local camera via `getUserMedia` with a
   graceful fallback when permission is denied, and screen sharing sent to
   peers by swapping the outgoing video track.
-- **Reactions** — the reaction pops up on the sender's video tile for
-  everyone, as in Zoom.
+- **Reactions and feedback** — emoji reactions show on the sender's tile
+  and in the Participants panel for 10 seconds, float up the side of the
+  stage (Full / Compact / Hidden display modes), and are counted per icon
+  for the host. Non-verbal feedback (Yes, No, Slow down, Speed up, I'm
+  away) stays until removed. Raised hands form a speaking queue: they
+  sort to the top of Participants in raise order, the host gets a pop-up
+  with Ask to Unmute, and can lower one hand or clear all feedback. A
+  hand lowers itself a few seconds after its owner speaks (cancellable).
+  Alt+Y raises and lowers your hand; Alt+A/V/H/S mute, toggle video,
+  open chat and share.
 - **Waiting room alerts** — hosts and co-hosts get a "has entered the
   waiting room" pop-up with Admit and a chime, and a badge on Participants.
 - **Live presence and chat** — one authenticated WebSocket per participant carries
   signaling (offer/answer/ICE), join/leave presence, media state, host
   admission and lock controls, raise-hand events, reactions, and in-meeting
-  chat. Meeting chat is live only; Workplace conversations persist in SQLite.
+  chat. Meeting chat is live by default; hosts who turn on "Auto-saving
+  chats" in Settings persist it to SQLite, and history is served back to
+  meeting members. Workplace conversations persist in SQLite.
 - **Host controls** — host-only actions are authorized by the server. The host
-  can mute everyone or one person, remove people (a removed person cannot
-  rejoin), manage waiting-room admission, lock the meeting, and enable or
-  disable chat. Changes show instantly for the host and live for everyone. Raise hand and reactions broadcast to
-  admitted participants. “Leave Meeting”
-  exits only the current participant; “End Meeting for All” is a separate,
-  host-only action that closes the room and returns to Home.
+  can mute everyone or one person, remove people (removals persist in the
+  database and rotate the meeting passcode, so a removed person cannot
+  rejoin with the old link), manage waiting-room admission, lock the
+  meeting (participants whose connection drops keep a two-minute
+  reconnect grace), and enable or disable chat. Changes show instantly
+  for the host and live for everyone. “Leave Meeting” exits only the
+  current participant; “End Meeting for All” is a separate, host-only
+  action. Leaving, being removed and every kind of meeting end land on
+  an exit screen that explains what happened, with Rejoin offered only
+  after a voluntary leave.
+- **Automatic endings** — a heartbeat notices dropped connections (a
+  sleeping laptop no longer keeps a meeting alive overnight). Meetings
+  end after 55 minutes without activity plus a 5-minute countdown that
+  anyone can extend, 40 minutes after only one person remains, and at a
+  30-hour hard cap — each with advance warnings, all configurable, and
+  the inactivity rules can be opted out of in Settings.
 - **Authentication** — signup/login with email and password (bcrypt),
   JWT session (httpOnly cookie plus the same token as a Bearer header for
   browsers that block cross-site cookies), logout, and revoke-all-sessions.
@@ -66,12 +109,22 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
 - **Live captions** — More > Show Captions transcribes each person's own
   microphone with the browser speech API (Chrome/Edge) and shares the text
   with the room over the socket.
-- **Whiteboard** — More > Whiteboards opens a shared canvas (pen colours,
-  eraser, host clear, save as PNG). Strokes are kept per room in memory so
-  late joiners see the same board.
-- **Breakout rooms** — the host creates rooms, assigns people (automatic or
-  manual), opens/closes them, joins any room and broadcasts a message. Media
-  and chat are scoped per room.
+- **Whiteboard** — only the host (or participants the host allows) can
+  share a whiteboard with the meeting; everyone else views it and draws
+  only with permission. Strokes persist per meeting and breakout group
+  in SQLite, so late joiners and the Whiteboards page see the same board.
+- **Breakout rooms** — assignments arrive as invitations (Join / Later),
+  with host options for auto-move, returning to the main room, and
+  letting participants choose a room. The host panel shows who has not
+  joined yet, Move-to sends a fresh invitation, and closing rooms runs
+  a 60-second countdown before everyone returns. Media, chat, reactions
+  and whiteboards are scoped per room, enforced by the server.
+- **Weak-network handling** — outgoing video steps down a bitrate and
+  resolution ladder as the link degrades (audio first: video pauses
+  before voice suffers), receivers can ask senders to pause non-speaker
+  video, tiles show connection quality, and a Data Saver mode caps
+  quality for metered connections. ICE restarts automatically and
+  retries through the TURN relay when direct paths keep failing.
 - **Participant permissions** — unmute self, start video, rename self,
   screen share (one or many sharers), whiteboard, captions, My Notes and AI
   features, enforced on the server. Per-person menu: mute, ask to start
@@ -80,6 +133,19 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   caption transcript, shown again on the meeting's details page.
 - **Zoom AI panel** — an on-device extractive summary, next steps and the
   questions asked, built from captions and chat (no external AI service).
+- **Settings** (`/settings`) — Zoom-style settings portal (AI, General,
+  Meeting, Scheduler, Whiteboard, My Notes, Audio & Video) with search.
+  Every control works: meeting defaults are applied by the server when
+  meetings are created, in-meeting policies (chat audience, screen-share
+  rules, reactions, removed-participant rejoin, breakout defaults) are
+  enforced in the room, and device pickers, join preferences and chimes
+  apply immediately.
+- **Summaries and Whiteboards** — `/summaries` opens the AI summary and
+  transcript for meetings that have one; `/whiteboards` lists boards
+  from your meetings in a read-only viewer. Product entries outside
+  this clone's scope (Recordings, Clips, Canvas and similar) are shown
+  dimmed and inactive, so the portal keeps Zoom's shape without dead
+  links.
 - **Add to calendar** — Google Calendar link and `.ics` download for
   scheduled meetings.
 - **Test Audio and Video** (`/test`) and **Support** (`/support`) pages.
@@ -87,7 +153,9 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
   thumbs up/down prompt that is stored in the database.
 - **Seed data** — realistic sample users and meetings, inserted on backend
   startup only when the database is empty.
-- **Responsive** — desktop first, with tablet and mobile layouts.
+- **Responsive** — every page is audited in Playwright at six viewport
+  widths (320px phones to desktop) for horizontal overflow; the meeting
+  toolbar compacts on small screens instead of pushing the page wide.
 
 ## Tech stack
 
@@ -105,18 +173,28 @@ meetings, and an in-meeting room with real multi-user WebRTC video.
 frontend/
   src/app/            Pages: landing (/), workplace home (/dashboard),
                       /wc/home, /chat, /calendar, /contacts, /login, /signup, /join,
-                      /j/[code] (invite links), /meeting/[code]
-  src/components/     Navbar, modals, meeting cards, meeting-room and
-                      landing-page pieces
+                      /j/[code] (invite links), /meeting/[code],
+                      /meetings, /settings, /summaries, /whiteboards,
+                      /notes, /scheduler, /profile, /test, /support
+  src/components/     Navbar, sidebar, modals, meeting cards,
+                      meeting-room and landing-page pieces
   src/lib/            api.ts (all network calls), use-webrtc.ts
-                      (mesh + signaling hook), auth-context.tsx,
+                      (mesh + signaling hook), adaptive.ts (pure
+                      weak-network decisions), settings.ts,
+                      meeting-status.ts, auth-context.tsx,
                       types.ts, format.ts
+  e2e/                Playwright specs: smoke, room flows, link
+                      audit, responsive overflow audit
 backend/
-  app/routers/        HTTP layer: auth, meetings; WebSocket: signaling
-  app/services/       Business logic: auth rules, meeting rules
-  app/models/         SQLAlchemy models: User, Meeting, Participant
+  app/routers/        HTTP layer: auth, meetings, users (settings),
+                      rtc, scheduler, workspace; WebSocket: signaling
+  app/services/       Business logic: auth, meetings, settings,
+                      signaling rooms, TURN usage
+  app/models/         SQLAlchemy models: users, meetings,
+                      participants, removals, notes, feedback,
+                      chat, whiteboards, workspace, TURN usage
   app/schemas/        Pydantic request/response models
-  app/db/             Engine/session setup and seed data
+  app/db/             Engine/session, additive migrations, seed data
   app/core/           Config (env) and security (hashing, JWT, cookie)
   tests/              pytest suite
 ```
@@ -150,78 +228,93 @@ Key choices:
 
 ![Database schema: users, meetings, participants, notes, feedback and Workplace tables](docs/database-schema.png)
 
-The same diagram as Mermaid source (GitHub renders it; the image above is
-the fallback for viewers that do not):
-
-<details>
-<summary>Mermaid ER diagram</summary>
+The same diagram as Mermaid source (GitHub renders it inline; the
+image above is the fallback for viewers that do not, and the source
+also lives at `docs/database-schema.mmd`):
 
 ```mermaid
 erDiagram
     users ||--o{ meetings : hosts
-    users ||--o{ participants : "joins as"
+    users ||--o{ participants : joins_as
     meetings ||--o{ participants : has
-    meetings ||--o{ meetings : "recurring occurrences"
+    meetings ||--o{ meeting_removals : has
+    users ||--o{ meeting_removals : removed_from
     meetings ||--o{ meeting_notes : has
     users ||--o{ meeting_notes : writes
-    meetings ||--o{ meeting_feedback : receives
+    meetings ||--o{ meeting_feedback : has
     users ||--o{ meeting_feedback : gives
+    meetings ||--o{ meeting_chat_messages : has
+    users ||--o{ meeting_chat_messages : sends
+    meetings ||--o{ meeting_whiteboards : has
     users ||--o{ contacts : owns
     users ||--o{ chat_conversations : owns
-    chat_conversations ||--o{ chat_messages : contains
+    chat_conversations ||--o{ chat_messages : has
     users ||--o{ booking_pages : owns
     users ||--o{ availability_polls : owns
-    availability_polls ||--o{ poll_responses : collects
+    availability_polls ||--o{ poll_responses : has
 
     users {
         int id PK
         string name
-        string email UK
-        string password_hash "bcrypt"
+        string email
+        string password_hash
+        datetime created_at
         string phone
         string timezone
         string language
-        int token_version "bumped to revoke all sessions"
-        string personal_meeting_code UK "11 digits"
-        datetime created_at
+        int token_version
+        string personal_meeting_code
+        text settings_json
     }
     meetings {
         int id PK
-        string meeting_code UK "11 digits, public ID"
+        string meeting_code
         int host_id FK
-        string type "instant or scheduled"
+        string type
         string title
         text description
-        datetime start_time "UTC"
+        datetime start_time
         int duration_minutes
-        string status "scheduled, live or ended"
-        string passcode "empty when off"
-        bool waiting_room_enabled
-        bool host_video_on
-        bool participant_video_on
-        bool chat_enabled
-        bool join_anytime "join before host"
-        bool mute_on_entry
-        bool auto_record
-        bool locked
-        int recurrence_parent_id FK "first occurrence"
-        string recurrence_rule
-        text invitees "comma separated emails"
+        string status
         datetime created_at
+        datetime last_started_at
+        datetime deleted_at
+        string passcode
+        int waiting_room_enabled
+        int host_video_on
+        int participant_video_on
+        int chat_enabled
+        int join_anytime
+        int mute_on_entry
+        int auto_record
+        int notes_enabled
+        int ai_summary_enabled
+        int ai_questions_enabled
+        int locked
+        int recurrence_parent_id
+        string recurrence_rule
+        text invitees
     }
     participants {
         int id PK
         int meeting_id FK
-        int user_id FK "guest accounts too"
+        int user_id FK
         string display_name
-        string role "host or participant"
-        string admission "admitted or waiting"
+        string role
         datetime joined_at
-        datetime left_at "null while in meeting"
+        datetime left_at
+        string admission
+        string passcode_hash
+    }
+    meeting_removals {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        datetime removed_at
     }
     meeting_notes {
         int id PK
-        int meeting_id FK "unique with user_id"
+        int meeting_id FK
         int user_id FK
         text content
         text transcript
@@ -231,16 +324,32 @@ erDiagram
         int id PK
         int meeting_id FK
         int user_id FK
-        string rating "good or bad"
+        string rating
         text comment
         datetime created_at
+    }
+    meeting_chat_messages {
+        int id PK
+        int meeting_id FK
+        int user_id FK
+        string display_name
+        text text
+        string audience
+        datetime sent_at
+    }
+    meeting_whiteboards {
+        int id PK
+        int meeting_id FK
+        int group_no
+        text strokes_json
+        datetime updated_at
     }
     contacts {
         int id PK
         int user_id FK
         string name
         string email
-        bool starred
+        int starred
         datetime created_at
     }
     chat_conversations {
@@ -253,7 +362,7 @@ erDiagram
     chat_messages {
         int id PK
         int conversation_id FK
-        string sender "me or peer"
+        string sender
         text text
         datetime created_at
     }
@@ -261,17 +370,17 @@ erDiagram
         int id PK
         int user_id FK
         string name
-        string slug UK
+        string slug
         int duration_minutes
         string kind
-        bool active
+        int active
         datetime created_at
     }
     availability_polls {
         int id PK
         int user_id FK
         string name
-        string slug UK
+        string slug
         int duration_minutes
         string timezone
         text slots_json
@@ -284,9 +393,13 @@ erDiagram
         string chosen_slot
         datetime created_at
     }
+    turn_usage_monthly {
+        int id PK
+        string month
+        bigint relay_bytes
+        datetime updated_at
+    }
 ```
-
-</details>
 
 Design notes:
 
@@ -296,10 +409,19 @@ Design notes:
   history: a row per visit, `left_at` is NULL while someone is in the room,
   and `admission` tracks the waiting room. Guests joining from an invite
   link get a lightweight guest `users` row, so every participant has a user.
-- `meetings.passcode` is the meeting's shared secret (shown to the host and
-  in-meeting, as in Zoom), so it is stored as text; account passwords are
-  bcrypt hashes. Invite-link `pwd` tokens and the numeric passcode are
-  derived from it with HMAC and are never stored.
+- `meetings.passcode` is the meeting's shared secret, shown to the host
+  only, so it is stored as text; account passwords are bcrypt hashes.
+  Invite-link `pwd` tokens and the numeric passcode are derived from it
+  with HMAC and are never stored. `last_started_at` drives the 30-day
+  restart window; `deleted_at` is the host's soft delete.
+- `meeting_removals` persists host removals; removing someone also
+  rotates the passcode, so invite links they already hold stop working.
+  Restarting a scheduled meeting starts a clean session (stale
+  participant rows closed, prior removals cleared).
+- `users.settings_json` holds the allowlisted Settings values.
+  `meeting_whiteboards` stores strokes per meeting and breakout group,
+  `meeting_chat_messages` stores chat when the host enables auto-saving,
+  and `turn_usage_monthly` aggregates the relay-usage estimate.
 - Recurring meetings are separate rows linked by `recurrence_parent_id`, so
   each occurrence can be started, edited or cancelled on its own.
 - `meeting_notes` is unique per (meeting, user). CHECK constraints guard the
@@ -309,8 +431,10 @@ Design notes:
   user and cascade with it. SQLite runs
 with `PRAGMA foreign_keys=ON` and WAL journaling.
 
-Upcoming = scheduled meetings in the future hosted by the current user.
-Recent = meetings the user hosted that have ended, plus meetings they joined.
+Upcoming = meetings the user hosts that are live or still startable
+(scheduled, including past-due ones not yet expired). Previous =
+meetings the user hosted that have ended or expired, plus meetings they
+joined; host-deleted meetings disappear from the host's lists only.
 
 ### API summary
 
@@ -339,6 +463,14 @@ Recent = meetings the user hosted that have ended, plus meetings they joined.
 | GET | `/api/meetings/notes` | All my saved meeting notes |
 | POST | `/api/meetings/{code}/feedback` | Post-meeting rating |
 | GET | `/api/rtc/ice-servers` | STUN plus short-lived TURN credentials for WebRTC |
+| GET | `/api/rtc/usage` | Monthly TURN relay usage estimate |
+| GET/PUT | `/api/users/me/settings` | Read or update account settings (allowlisted keys) |
+| GET | `/api/users/me/data-summary` | Counts of my meetings, notes and contacts |
+| GET | `/api/users/me/export` | Download my data as JSON |
+| DELETE | `/api/users/me/notes` | Delete all my meeting notes |
+| GET | `/api/meetings/whiteboards` | Whiteboards from meetings I belong to |
+| GET | `/api/meetings/{code}/whiteboard` | Read a meeting's whiteboard strokes |
+| GET | `/api/meetings/{code}/chat-history` | Saved chat for members (when auto-saving is on) |
 | GET/POST | `/api/scheduler/booking-pages` | Manage local booking pages |
 | POST | `/api/scheduler/booking-pages/{slug}/book` | Create a public booking |
 | GET/POST | `/api/scheduler/polls` | Manage availability polls and responses |
@@ -379,21 +511,24 @@ an account. The login page also offers an explicit demo account action.
 
 ### Tests
 
-Backend (96 tests: auth, meetings, signaling, scheduler, workspace and
-security regressions — every security fix has a test that replays the
-exploit it closes):
+Backend (153 tests: auth, meetings and lifecycle, signaling, hand
+queue and feedback, breakouts, reconnect grace, idle auto-end,
+settings and room policies, scheduler, workspace and security
+regressions — every security fix has a test that replays the exploit
+it closes):
 
 ```bash
 cd backend
 .venv/bin/python -m pytest -q     # or: pytest -q with the venv active
 ```
 
-Frontend typecheck, lint and production build:
+Frontend typecheck, lint, unit tests and production build:
 
 ```bash
 cd frontend
 npx tsc --noEmit
 npm run lint
+npm run test:unit    # adaptive-bitrate ladder decisions (vitest)
 npm run build
 ```
 
@@ -407,8 +542,13 @@ npm run test:e2e
 ```
 
 The specs cover the landing page, demo sign-in, dashboard actions,
-scheduling, joining by ID and by invite link, and a two-browser
-meeting with chat. Set `E2E_BASE_URL` to test a deployed frontend.
+scheduling, joining by ID and by invite link, a two-browser meeting
+with chat, waiting-room admission, exit screens, the hand queue,
+breakout invitations, settings persistence, the device test page, a
+link audit (every navigation link resolves; out-of-scope items are
+dimmed and inactive), and a responsive audit asserting no horizontal
+overflow on any route at six viewport widths. Set `E2E_BASE_URL` to
+test a deployed frontend.
 
 ## Environment variables
 
@@ -427,6 +567,13 @@ Backend (`backend/.env`):
 | `METERED_TURN_DOMAIN` / `METERED_TURN_API_KEY` | unset | TURN relay via Metered.ca instead (e.g. `yourapp.metered.live`) |
 | `TURN_URLS` + `TURN_SECRET` | unset | Your own coturn with `use-auth-secret` (time-limited REST credentials) |
 | `TURN_URLS` + `TURN_USERNAME` + `TURN_CREDENTIAL` | unset | Any TURN server with fixed credentials |
+| `TURN_ALLOWANCE_GB` | `1000` | Monthly relay allowance the usage estimate is compared against |
+| `WS_PING_SECONDS` / `WS_SILENCE_SECONDS` | `25` / `90` | Heartbeat interval; a peer silent longer than this is treated as dropped |
+| `RECONNECT_GRACE_SECONDS` | `120` | How long a dropped participant may rejoin a locked meeting |
+| `IDLE_WARN_SECONDS` / `IDLE_COUNTDOWN_SECONDS` | `3300` / `300` | Inactivity auto-end: idle time before the countdown, then the countdown itself |
+| `SINGLE_PARTICIPANT_SECONDS` / `SINGLE_WARN_SECONDS` | `2400` / `300` | Auto-end when one person remains after others left, and its warning lead time |
+| `MAX_MEETING_SECONDS` / `MAX_WARN_SECONDS` | `108000` / `600` | Hard meeting length cap (30h) and its warning lead time |
+| `BREAKOUT_CLOSE_SECONDS` | `60` | Breakout closing countdown before everyone returns to the main room |
 
 Frontend (`frontend/.env.local`):
 
@@ -556,9 +703,9 @@ origin, because CORS and the WebSocket origin check use it.
 - A default user is logged in automatically, as the brief specifies. Real
   accounts (signup/login) are the bonus feature; signing out stops the
   automatic default sign-in in that browser.
-- "Recent" includes meetings that ended, meetings you joined, and scheduled
-  meetings you can still start after their planned time. "Upcoming" shows
-  future scheduled meetings.
+- "Previous" includes meetings that ended or expired and meetings you
+  joined. "Upcoming" shows live meetings and scheduled meetings that can
+  still be started, including ones whose planned time has passed.
 - Joining requires a display name and either a meeting ID or an invite link.
   Visitors can join as guests.
 - Meetings are passcode-protected the way Zoom does it: instant meetings get
@@ -567,16 +714,26 @@ origin, because CORS and the WebSocket origin check use it.
   HMAC of the meeting ID and passcode (keyed with `JWT_SECRET`), so people
   who open the link are never asked for the passcode, while people who type
   the meeting ID are. A six-digit numeric passcode (for phone/room systems)
-  is derived the same way. The host and admitted participants see the
-  passcode, numeric passcode, invite link and their participant ID in the
-  meeting information panel (the "i" next to the meeting title).
-- A participant the host removes cannot rejoin that meeting (Zoom's default).
-  The removed list is kept in the signaling process memory.
+  is derived the same way. Only the host sees the passcode and numeric
+  passcode (in the meeting information panel, the "i" next to the
+  meeting title); participants see the invite link and their
+  participant ID. Hosts can turn off embedding the passcode in invite
+  links in Settings.
+- A participant the host removes cannot rejoin that meeting session
+  (Zoom's default). Removals are stored in the database and the
+  passcode rotates on removal, so links shared before the removal stop
+  working. Hosts can allow removed participants to rejoin in Settings,
+  and restarting a scheduled meeting starts a fresh session.
+- Locking a meeting blocks new joins; a participant whose connection
+  drops (rather than leaving deliberately) may reconnect within two
+  minutes. If the host's connection drops and no host remains, the
+  meeting ends after a short grace period.
 - A scheduled meeting opens to guests as soon as the host starts it, even
   before its planned time; with "join before host" it is open any time.
 - The host can leave while keeping the meeting active, or explicitly end it
   for all participants. Participants leaving only records their own `left_at`.
-- In-meeting chat is broadcast live over the WebSocket but not persisted;
+- In-meeting chat is broadcast live over the WebSocket. It is persisted
+  only when the host enables "Auto-saving chats" in Settings; otherwise
   it disappears when the meeting ends.
 - Calls are native WebRTC meetings hosted by this application, not calls
   routed through Zoom services. Media is a peer-to-peer mesh using STUN,
@@ -585,10 +742,11 @@ origin, because CORS and the WebSocket origin check use it.
   participant uploads once per peer, so large meetings would need an SFU.
   A failed connection is retried with an ICE restart before the tile
   reports it.
-- The whiteboard is shared like a screen: whoever opens it opens it for
-  everyone, and that person or a host closes it for everyone. Participants
-  view it and draw only when the host allows it (Host tools > Draw on
-  shared whiteboards), as in Zoom.
+- The whiteboard is shared like a screen, but only the host opens it
+  for everyone (participants can be allowed to start one in Host
+  tools). Participants view it and draw only when the host allows it
+  (Host tools > Draw on shared whiteboards), as in Zoom. Boards persist
+  with the meeting.
 - Only the meeting's own host makes or withdraws co-hosts. Co-hosts get the
   in-meeting host controls (including the waiting room) but cannot mute,
   remove or demote the host, or end the meeting for everyone.
@@ -606,9 +764,10 @@ origin, because CORS and the WebSocket origin check use it.
   does not send email invitations because SMTP is not configured.
 - Calendar entries are local scheduled meetings. Google, Microsoft, and Apple
   calendar sync requires provider OAuth credentials and is not enabled.
-- No link leaves the app for Zoom.com/Zoom.us or Zoom's social accounts:
-  marketing links (Pricing, Contact Sales, Products, News) point to local
-  pages, and `LocalLink` renders any remaining Zoom destination as disabled.
+- Links stay inside the clone: marketing and portal entries that have
+  a local page navigate to it, and products outside this clone's scope
+  (Recordings, Clips, Canvas, billing and similar) are shown dimmed and
+  inactive rather than sending reviewers to external sites.
 - The in-memory rate limiter and WebRTC room registry require one backend
   process. Horizontal scaling needs shared rate-limit and signaling state.
 - Captions use the browser's Web Speech API, which Chrome and Edge
